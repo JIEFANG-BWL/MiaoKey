@@ -8,6 +8,8 @@ const main = $('main');
 const app = $('#app');
 const template = id => $('#' + id).content.cloneNode(true);
 const PASSWORD_IDLE_MS = 120_000;
+const lifetime = new AbortController();
+const { signal } = lifetime;
 let envelope;
 let session;
 let loginId;
@@ -19,6 +21,7 @@ let notice;
 let lastActivity = Date.now();
 
 function notify(message) {
+  if (signal.aborted) return;
   clearTimeout(notice);
   $('#toast').textContent = message;
   $('#toast').hidden = !message;
@@ -26,6 +29,7 @@ function notify(message) {
 }
 
 function alertUser(message) {
+  if (signal.aborted) return;
   $('#alert').textContent = message;
   $('#alert').hidden = !message;
   if (message) $('#alert').scrollIntoView({ block: 'nearest' });
@@ -171,6 +175,7 @@ async function openVault(result, current) {
 }
 
 function auth() {
+  if (signal.aborted) return;
   loginId = undefined;
   session = undefined;
   accounts = [];
@@ -187,7 +192,7 @@ function auth() {
   $('#restore').onclick = () => importBackup(auth);
   $('#help').hidden = first;
   if (!first) $('#password').placeholder = '请输入主密码';
-  $('#password').focus();
+  if (!document.hidden && document.hasFocus()) $('#password').focus();
   submit(async current => {
     if (first) {
       const result = await createVault(confirmedPassword());
@@ -349,7 +354,7 @@ function editAccount(index) {
   } else {
     secret.required = true;
     const scan = file => run(async current => {
-      const uri = await readQr(file);
+      const uri = await readQr(file, signal);
       if (current()) preview(uri);
     });
     $('#scan').onclick = () => $('#image').click();
@@ -522,15 +527,17 @@ function activity(event) {
 }
 
 for (const event of ['pointerdown', 'click', 'keydown', 'input', 'wheel', 'paste']) {
-  document.addEventListener(event, activity, { capture: true });
+  document.addEventListener(event, activity, { capture: true, signal });
 }
-setInterval(checkIdle, 500);
-document.addEventListener('visibilitychange', checkIdle);
-// Clear this view's plaintext on close without revoking the shared login.
-window.addEventListener('pagehide', auth);
+const idleTimer = setInterval(checkIdle, 500);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) checkIdle();
+}, { signal });
 $('#close').onclick = lock;
 $('#settings').onclick = settings;
-chrome.storage.onChanged.addListener((changes, area) => {
+
+function storageChanged(changes, area) {
+  if (signal.aborted) return;
   if (area === 'session' && changes.unlock && loginId) {
     const next = changes.unlock.newValue;
     if (next?.id !== loginId) auth();
@@ -540,6 +547,29 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !changes.vault) return;
   const next = changes.vault.newValue;
   if (!sameVault(next, envelope) && !(writing && sameVault(next, writing))) externalChange(next);
+}
+chrome.storage.onChanged.addListener(storageChanged);
+
+// The browser owns the native toolbar window. Never render, resize to the
+// login form, or request input focus while the host is dismissing it.
+function dispose() {
+  view++;
+  lifetime.abort();
+  clearInterval(idleTimer);
+  clearInterval(timer);
+  clearTimeout(notice);
+  document.onpaste = null;
+  session = loginId = undefined;
+  accounts = [];
+  for (const field of main.querySelectorAll('input')) field.value = '';
+  main.replaceChildren();
+  app.replaceChildren();
+  $('#toast').replaceChildren();
+  chrome.storage.onChanged.removeListener(storageChanged);
+}
+window.addEventListener('pagehide', dispose, { once: true });
+window.addEventListener('pageshow', event => {
+  if (event.persisted && signal.aborted) location.reload();
 });
 
 async function restoreLogin() {
@@ -567,7 +597,7 @@ async function restoreLogin() {
 
 try {
   envelope = (await chrome.storage.local.get('vault')).vault;
-  await restoreLogin();
+  if (!signal.aborted) await restoreLogin();
 } catch {
   alertUser('无法打开本地密钥库。请重新打开扩展，切勿卸载。');
 }

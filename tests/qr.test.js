@@ -8,6 +8,28 @@ import { parseOtpAuth } from '../extension/lib/totp.js';
 
 const fixture = readFileSync(new URL('./fixtures/totp.png', import.meta.url));
 
+test('closing a popup cancels the active QR worker and ignores pending image reads', async t => {
+  let stopped = 0;
+  const original = globalThis.Worker;
+  t.after(() => {
+    if (original === undefined) delete globalThis.Worker;
+    else globalThis.Worker = original;
+  });
+  const controller = new AbortController();
+  globalThis.Worker = class {
+    postMessage() { controller.abort(); }
+    terminate() { stopped++; }
+  };
+  await assert.rejects(readQr(new Blob([fixture]), controller.signal));
+  assert.equal(stopped, 1);
+  await assert.rejects(readQr(new Blob([fixture]), controller.signal), { name: 'AbortError' });
+  const reading = new AbortController();
+  const pending = readQr(new Blob([fixture]), reading.signal);
+  reading.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.equal(stopped, 1);
+});
+
 test('rejects unsupported, mislabeled and truncated files before invoking the decoder', async () => {
   for (const input of [null, new Blob(), new Blob(['<svg/>'], { type: 'image/png' }),
     new Blob([fixture.subarray(0, 24)]), new Blob([Buffer.from('ffd8ffe1000100', 'hex')])]) {

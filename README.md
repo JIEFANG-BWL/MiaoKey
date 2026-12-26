@@ -25,6 +25,12 @@
 
 此版本通过 GitHub 分发，需手动更新。更新前先导出备份。将新版文件放入原目录，再从扩展管理页重新加载。**请勿先卸载**，卸载会清除扩展的[本机数据](https://developer.chrome.com/docs/extensions/reference/api/storage#property-local)。
 
+### 在普通标签页打开
+
+右键单击工具栏的秒钥图标，选择「扩展选项」或「选项」，即可[在标签页打开](https://developer.chrome.com/docs/extensions/develop/ui/options-page)同一个密钥库。该入口无需打开工具栏弹窗。用完后可直接关闭标签页，或先点击锁图标结束解锁会话。
+
+如果 Windows 的 Alt+Tab 在弹窗关闭后仍显示空白标题，可先改用上述入口。Windows 也可能把来自应用的标签页列入 Alt+Tab，详见[微软的多任务处理说明](https://support.microsoft.com/en-us/windows/experience/how-to-multitask-in-windows)。秒钥不会调整系统的切换器设置。
+
 ## 绑定一个网站
 
 1. 第一次打开秒钥时，设置一个独立的长主密码，至少 10 个字符。请妥善保管，秒钥无法代为找回。
@@ -81,5 +87,5 @@ node scripts/browser-test.mjs
 在 Windows 上可用下列命令计算发布包的 SHA-256，与同一版本的 `.sha256` 文件比对。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\MiaoKey-1.1.0.zip
+Get-FileHash -Algorithm SHA256 -LiteralPath .\MiaoKey-1.1.1.zip
 ```

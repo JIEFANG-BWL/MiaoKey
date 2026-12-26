@@ -14,6 +14,17 @@
   background: var(--surface);
 }
 body { width: 388px; margin: 0 auto; font: inherit; }
+/* The same UI can be opened in a normal tab from the extension menu. */
+@media (min-width: 600px) {
+  :root { background: #e8f1ee; }
+  body { margin: 6vh auto; }
+  #app {
+    background: var(--surface);
+    border-radius: 18px;
+    box-shadow: 0 8px 36px #173e3414, 0 0 0 1px #173e3412;
+    max-height: 88vh;
+  }
+}
 [hidden], .symbols { display: none !important; }
 #app {
   width: 100%;

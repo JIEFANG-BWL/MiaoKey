@@ -73,6 +73,33 @@ async function checkCode(page, issuer, expected) {
   assert.equal((await code.textContent()).replace(/\s/g, ''), expected);
 }
 
+async function checkToolbarDismissal(context, id) {
+  // Only a genuine toolbar popup exercises the browser's native host window.
+  const cdp = await context.browser().newBrowserCDPSession();
+  const url = 'chrome-extension://' + id + '/popup.html';
+  const open = async () => (await cdp.send('Target.getTargets')).targetInfos
+    .some(target => target.type === 'page' && target.url === url);
+  const expectOpen = async expected => {
+    const end = Date.now() + 3500;
+    while (await open() !== expected && Date.now() < end) await delay(50);
+    assert.equal(await open(), expected, 'Unexpected toolbar popup visibility');
+  };
+  try {
+    for (let i = 0; i < 3; i++) {
+      const { targetInfos } = await cdp.send('Target.getTargets', { filter: [{ type: 'tab' }] });
+      const tab = targetInfos.find(info => info.type === 'tab');
+      await cdp.send('Extensions.triggerAction', { id, targetId: tab.targetId });
+      await expectOpen(true);
+      const other = await context.newPage();
+      await other.bringToFront();
+      await expectOpen(false);
+      await other.close();
+    }
+  } finally {
+    await cdp.detach();
+  }
+}
+
 async function smoke(channel) {
   const { context, id } = await launch(channel);
   try {
@@ -241,6 +268,19 @@ async function smoke(channel) {
 
     // Opening another popup restores the session without extending its deadline.
     await checkSession(page, start);
+    // Keep the old DOM inspectable after a simulated dismissal. It should
+    // neither rebuild the login form nor focus any controls on its way out.
+    const disposal = await page.evaluate(async () => {
+      const main = document.querySelector('main');
+      let focusCount = 0;
+      document.addEventListener('focusin', () => { focusCount++; });
+      window.dispatchEvent(new PageTransitionEvent('pagehide'));
+      await chrome.storage.local.get('vault');
+      return { focusCount, remainingChildren: main.childElementCount,
+        rendered: document.querySelectorAll('#app input, #app .code').length };
+    });
+    assert.deepEqual(disposal, { focusCount: 0, remainingChildren: 0, rendered: 0 });
+    await checkSession(page, start);
     const resumed = start + 10 * 60_000;
     await reopenAt(resumed);
     await checkCode(page, 'Example', await generateCode(example, resumed));
@@ -288,6 +328,19 @@ async function smoke(channel) {
     // and fire a real browser alarm, then observe cleanup from outside the UI.
     const worker = context.serviceWorkers().find(w => w.url() === 'chrome-extension://' + id + '/background.js');
     assert.ok(worker, 'Expected an active session worker');
+    // The browser's Options entry offers a regular tab without an action bubble.
+    await page.close();
+    // Chromium otherwise reuses its initial blank tab for the options UI.
+    await context.pages()[0].goto('data:text/html,<title>Test host</title>');
+    const [tab] = await Promise.all([
+      context.waitForEvent('page'),
+      worker.evaluate(() => chrome.runtime.openOptionsPage()),
+    ]);
+    page = tab;
+    await field('.code:enabled').waitFor();
+    assert.equal(await field('#cards h2').textContent(), 'Example');
+    assert.equal(page.url(), 'chrome-extension://' + id + '/popup.html');
+    assert.deepEqual(await page.evaluate(() => window.violations), []);
     const hasLogin = () => worker.evaluate(async () => !!(await chrome.storage.session.get('unlock')).unlock);
     await page.evaluate(async ({ past, soon }) => {
       const { unlock } = await chrome.storage.session.get('unlock');
@@ -299,6 +352,7 @@ async function smoke(channel) {
     const limit = Date.now() + 8000;
     while (await hasLogin() && Date.now() < limit) await delay(150);
     assert.equal(await hasLogin(), false, 'The background alarm did not expire the session');
+    await checkToolbarDismissal(context, id);
     assert.deepEqual(issues, []);
     console.log(channel, context.browser().version(), 'passed');
   } finally {

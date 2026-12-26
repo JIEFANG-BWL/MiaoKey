@@ -39,12 +39,19 @@ function dimensions(buffer) {
 
 // A fresh worker bounds CPU time even for a pathological pattern. Transfer the
 // bytes we inspected rather than reading the file again after validation.
-async function scan(buffer) {
+async function scan(buffer, signal) {
   let worker;
   let timer;
+  let abort;
   try {
     worker = new Worker(import.meta.url, { type: 'module' });
     const result = await new Promise((resolve, reject) => {
+      abort = () => {
+        worker.terminate();
+        worker = undefined;
+        reject();
+      };
+      signal?.addEventListener('abort', abort, { once: true });
       timer = setTimeout(reject, 6000);
       worker.onmessage = ({ data }) => resolve(data);
       worker.onerror = worker.onmessageerror = reject;
@@ -54,23 +61,26 @@ async function scan(buffer) {
   } catch {
     // Keep browser diagnostics and any embedded URI out of the error message.
   } finally {
+    if (abort) signal?.removeEventListener('abort', abort);
     clearTimeout(timer);
     worker?.terminate();
   }
   throw new Error(unreadable);
 }
 
-export async function readQr(file) {
+export async function readQr(file, signal) {
+  signal?.throwIfAborted();
   if (!(file instanceof Blob) || file.size === 0) throw new Error(invalidImage);
   if (file.size > maxBytes) throw new Error('图片不能超过 8 MB，请先裁剪。');
   if (scanning) throw new Error('正在识别二维码，请稍候。');
   scanning = true;
   try {
     const buffer = await file.arrayBuffer().catch(() => { throw new Error(invalidImage); });
+    signal?.throwIfAborted();
     if (!allowedDimensions(...dimensions(buffer))) {
       throw new Error('图片尺寸过大或无效，请裁剪至单边不超过 4096 像素、总计不超过 1200 万像素。');
     }
-    return await scan(buffer);
+    return await scan(buffer, signal);
   } finally {
     scanning = false;
   }
