@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  IDLE_MS, LOCK_ALARM, checkAlarm, endLogin, isActive, readLogin, renewLogin, startLogin,
+  IDLE_MS, LOCK_ALARM, checkAlarm, endLogin, isActive, readLogin, renewLogin, saveDraft, startLogin,
 } from '../extension/lib/session.js';
+import { openDraft } from '../extension/lib/draft.js';
 
 const start = 1_700_000_000_000;
 const login = (id = 'first', salt = 'salt') => startLogin(id, salt, 'test-key', () => true);
@@ -189,4 +190,48 @@ test('cancelled popups and changed vault salts cannot start or resume stale logi
   assert.equal(await renewLogin('first', state.now), false);
   assert.equal((await readLogin('new')).id, 'second');
   assert.equal(state.session.unlock.lastActivity, start);
+});
+
+test('draft writes are encrypted, ordered, and independent of the inactivity deadline', async t => {
+  const state = browser(t);
+  const key = Buffer.alloc(32, 5).toString('base64');
+  const vault = state.local.vault;
+  vault.iv = 'revision-a';
+  await startLogin('active', vault.salt, key, () => true);
+  state.now += 1000;
+  const page = { page: 'home', query: 'last searched label', scrollTop: 100 };
+  const save = (stamp, query) => saveDraft('active', vault.iv, { ...page, query }, stamp);
+  await Promise.all([save(1, 'first'), save(3, page.query), save(2, 'late')]);
+  const login = await readLogin(vault.salt);
+  assert.deepEqual(await openDraft(login, vault.iv, login.draft), page);
+  assert.equal(login.lastActivity, start);
+  assert.equal(state.alarms.get(LOCK_ALARM), start + IDLE_MS);
+  assert.equal(JSON.stringify(state.session).includes(page.query), false);
+  assert.deepEqual(state.local, { vault: { salt: 'salt', iv: 'revision-a' } });
+  state.now++;
+  await renewLogin('active', state.now);
+  assert.deepEqual(state.session.unlock.draft, login.draft);
+  await endLogin('active');
+  assert.equal(await save(4, 'after lock'), false);
+  state.assertLocked();
+});
+
+test('a draft cannot cross a new login or overwrite a newer revision of the vault', async t => {
+  const state = browser(t);
+  const key = Buffer.alloc(32, 7).toString('base64');
+  const vault = state.local.vault;
+  const page = { page: 'preferences', scrollTop: 0 };
+  vault.iv = 'first';
+  await startLogin('active', vault.salt, key, () => true);
+  assert.equal(await saveDraft('active', 'first', page, 1), true);
+  vault.iv = 'next';
+  assert.equal(await saveDraft('active', 'next', page, 2), true);
+  assert.equal(await saveDraft('active', 'first', page, 3), false);
+  assert.equal(state.session.unlock.draftIV, 'next');
+  await startLogin('new', vault.salt, key, () => true);
+  assert.equal(await saveDraft('active', 'next', page, 4), false);
+  assert.equal(state.session.unlock.draft, undefined);
+  state.now += IDLE_MS;
+  assert.equal(await saveDraft('new', 'next', page, 5), false);
+  state.assertLocked();
 });

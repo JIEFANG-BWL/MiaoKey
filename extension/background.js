@@ -1,17 +1,23 @@
-import { LOCK_ALARM, checkAlarm, endLogin, renewLogin } from './lib/session.js';
+import { LOCK_ALARM, checkAlarm, endLogin, renewLogin, saveDraft } from './lib/session.js';
 
 chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === LOCK_ALARM) void checkAlarm();
 });
 
-// Complete the last click (e.g. copy or manual lock) even if the user closes
-// the popup immediately afterwards. Messages never contain passwords or keys.
+// Finish pending edits even if the popup closes. Only the extension's own
+// popup can send drafts. The worker seals them before writing to memory.
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('popup.html')) return;
-  if (!message?.id || !['lock', 'touch'].includes(message.type)) return;
-  const update = message.type === 'lock'
-    ? endLogin(message.id).then(() => true)
-    : renewLogin(message.id, message.timestamp);
+  if (!message?.id) return;
+  let update;
+  switch (message.type) {
+    case 'lock': update = endLogin(message.id).then(() => true); break;
+    case 'touch': update = renewLogin(message.id, message.timestamp); break;
+    case 'draft':
+      update = saveDraft(message.id, message.vaultIV, message.state, message.capturedAt);
+      break;
+    default: return;
+  }
   update.then(respond, () => respond(false));
   return true;
 });

@@ -1,3 +1,5 @@
+import { sealDraft } from './draft.js';
+
 // The only reusable credential is in trusted, browser-session memory.
 // Every writer (including the alarm handler) shares this Web Lock. An old
 // popup may renew its own login, but can never recreate a revoked one.
@@ -54,6 +56,33 @@ export function endLogin(id) {
   return serialize(async () => {
     const login = await read();
     if (login && login.id === id) await discard();
+  });
+}
+
+// Drafts and the session key share one record, so locking cannot leave a
+// partially cleared draft behind. Saving UI state never renews the session.
+export function saveDraft(id, vaultIV, state, capturedAt) {
+  return serialize(async () => {
+    const login = await read();
+    if (!login || login.id !== id || !Number.isFinite(capturedAt)) return false;
+    if (!isActive(login.lastActivity)) {
+      await discard();
+      return false;
+    }
+    if (login.draftTime > capturedAt) return true;
+    if (login.draftIV !== vaultIV) {
+      const { vault } = await chrome.storage.local.get('vault');
+      if (!vaultIV || vault?.iv !== vaultIV || vault.salt !== login.salt) return false;
+    }
+    const draft = await sealDraft(login, vaultIV, state);
+    if (!isActive(login.lastActivity)) {
+      await discard();
+      return false;
+    }
+    await chrome.storage.session.set({
+      unlock: { ...login, draft, draftIV: vaultIV, draftTime: capturedAt },
+    });
+    return true;
   });
 }
 

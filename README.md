@@ -49,6 +49,14 @@
 - 在秒钥内点击、打字、粘贴或滚动滚轮，会从本次操作起重新计时 30 分钟。仅打开弹窗查看、验证码刷新和在其他网页活动均不续期。没有提交的登录密码仍会在闲置 2 分钟后清空。
 - 需要立即退出时，点击右上角的锁。完全退出浏览器、重新加载或更新扩展也会结束会话。**离开设备前请手动锁定**，解锁期间能操作该浏览器的人也能查看验证码。
 
+### 继续上次的操作
+
+在一次解锁期间，关闭再打开秒钥会回到上次使用的页面。比如在「添加账户」里输入了服务名和部分密钥，切回网站复制其余信息，再打开秒钥就能接着填。工具栏弹窗和普通标签页共用一份最近的草稿。
+
+- 保留搜索词、滚动位置、输入光标和选区、未提交的账户信息、设置密钥或配置链接、算法、位数、周期和高级设置展开状态。恢复后密钥默认遮盖，动态验证码按当前时间重新计算。
+- 保留设置、备份导入、修改密码和删除确认页面。恢复页面不会自动保存、导入或删除账户。主密码、新密码、确认密码、备份密码以及选择的文件不会保留，二维码只保留识别后填入表单的内容。
+- 点击「保存账户」才会把账户写入密钥库。在添加或编辑页面点击返回会放弃这份草稿。锁定、会话过期、完全退出浏览器或重新加载扩展也会清除草稿。
+
 ## 备份与迁移
 
 - **导出**　解锁后点击右上角「设置与备份」→「导出加密备份」。确认下载完成，将 JSON 文件单独保存在安全位置。添加、删除、修改账户或更换主密码后，重新备份。
@@ -63,6 +71,7 @@
 - Manifest V3 仅申请 `storage` 和 `alarms`，分别用于保存密钥库与管理会话、安排超时清理。没有网页访问权限、内容脚本、统计上报或云同步。扩展页面的内容安全策略禁止网络连接。二维码通过本地 [jsQR](extension/vendor/NOTICE.md) 在独立 Worker 里读取。
 - 主密码通过 Web Crypto 的 [PBKDF2-HMAC-SHA-256](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#pbkdf2) 派生密钥，使用 600,000 次迭代和随机 16 字节盐。账户信息及密钥整体使用 AES-256-GCM 加密，每次写入重新生成 [96 位 IV](https://developer.mozilla.org/en-US/docs/Web/API/AesGcmParams) 并附 128 位验证标签。本地和备份只保存版本、加密参数和密文。主密码不写入扩展存储。
 - 解锁期间，派生的 AES 密钥和最近操作时间暂存在浏览器的 [`storage.session` 内存区域](https://developer.chrome.com/docs/extensions/reference/api/storage#property-session)，仅供受信任的扩展上下文访问。后台服务工作线程通过 [`alarms`](https://developer.chrome.com/docs/extensions/reference/api/alarms) 清理过期会话。系统休眠可能延迟清理，弹窗每次恢复前都会独立检查有效期。
+- 草稿经 AES-GCM 加密后保留在上述内存区域，绑定本次登录和当前密钥库版本，不写入持久存储或导出的备份。保存和恢复草稿本身不会延长解锁时间。
 - 复制的验证码可能保留在系统剪贴板历史中。绑定二维码、原始截图和剪贴板中的密钥也需要自行妥善处理。
 - 本项目尚未经过独立安全审计。设备被控制、扩展目录被修改或主密码泄露都可能使本地保护失效。将登录密码和验证码保存在同一设备会增加设备失陷时的风险。[一次性验证码不能抵御钓鱼](https://pages.nist.gov/800-63-4/sp800-63b.html)。高价值账户建议优先使用网站支持的通行密钥或硬件安全密钥，并保留独立的恢复方式。
 
@@ -77,7 +86,14 @@ python scripts/package.py
 
 单元测试覆盖 RFC 6238 附录 B 的 18 个标准样例、配置解析、时间边界、二维码解码、备份格式、密码错误、篡改检测、会话续期与过期处理。
 
-可选的端到端测试需要本机安装 Chrome 和 Edge。测试使用独立的临时配置和模拟剪贴板，通过 Playwright 的私有调试管道加载本地扩展。可传入解压后的扩展绝对路径作为脚本参数。
+要验证输入、关闭、重开和锁定流程，可以用 jsdom 模拟弹窗。这个测试直接使用扩展的页面和脚本，无需启动浏览器。
+
+```sh
+npm install --no-save --ignore-scripts --no-package-lock jsdom@26.1.0
+node scripts/popup-test.mjs
+```
+
+可选的端到端测试会启动本机安装的 Chrome 和 Edge。测试使用独立的临时配置和模拟剪贴板，通过 Playwright 的私有调试管道加载本地扩展。可传入解压后的扩展绝对路径作为脚本参数。
 
 ```sh
 npm install --no-save --ignore-scripts --no-package-lock playwright-core@1.65.1
@@ -87,5 +103,5 @@ node scripts/browser-test.mjs
 在 Windows 上可用下列命令计算发布包的 SHA-256，与同一版本的 `.sha256` 文件比对。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\MiaoKey-1.1.1.zip
+Get-FileHash -Algorithm SHA256 -LiteralPath .\MiaoKey-1.2.0.zip
 ```

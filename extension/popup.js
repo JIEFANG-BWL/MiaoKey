@@ -1,6 +1,7 @@
 import { generateCode, normalizeAccount, parseOtpAuth } from './lib/totp.js';
 import { createVault, unlockVault, resumeVault, sealVault } from './lib/vault.js';
 import { isActive, readLogin, startLogin, endLogin, checkAlarm } from './lib/session.js';
+import { openDraft } from './lib/draft.js';
 import { readQr } from './lib/qr.js';
 
 const $ = (selector, parent = document) => parent.querySelector(selector);
@@ -19,6 +20,11 @@ let view = 0;
 let timer;
 let notice;
 let lastActivity = Date.now();
+const accountFields = ['issuer', 'name', 'secret', 'algorithm', 'digits', 'period'];
+let route;
+let screenIV;
+let lastSnapshot;
+let restoring = false;
 
 function notify(message) {
   if (signal.aborted) return;
@@ -84,8 +90,49 @@ function wireVisibility(input) {
   button.onclick = () => setVisible(input.type === 'password');
 }
 
-function screen(id, title = '', back) {
+// Build an explicit description of the active screen. Never serialize forms,
+// password controls, file inputs, rendered codes or visibility toggles.
+function snapshot() {
+  const state = { ...route, scrollTop: Math.max(0, app.scrollTop) };
+  if (route.page === 'home') state.query = $('#query').value;
+  if (route.page === 'editForm') {
+    state.fields = Object.fromEntries(accountFields.map(id => [id, $('#' + id).value]));
+    state.advanced = $('#advanced').open;
+  }
+  const input = document.activeElement;
+  if (input && (input.id === 'query' || accountFields.includes(input.id))) {
+    state.focus = { id: input.id, start: input.selectionStart ?? null, end: input.selectionEnd ?? null };
+  }
+  return state;
+}
+
+function remember() {
+  if (restoring || !session || !loginId || signal.aborted || screenIV !== envelope?.iv || !isActive(lastActivity)) return;
+  const state = snapshot();
+  const stamp = JSON.stringify(state);
+  if (lastSnapshot === stamp) return;
+  lastSnapshot = stamp;
+  const sentFrom = view;
+  const failed = () => {
+    if (sentFrom !== view || signal.aborted || lastSnapshot !== stamp) return;
+    lastSnapshot = undefined;
+    notify('暂时无法保留此页，关闭前请先保存。');
+  };
+  try {
+    chrome.runtime.sendMessage({
+      type: 'draft', id: loginId, vaultIV: screenIV, state,
+      capturedAt: performance.timeOrigin + performance.now(),
+    }).then(ok => { if (!ok) failed(); }, failed);
+  } catch {
+    failed();
+  }
+}
+
+function screen(id, title = '', back, detail = {}) {
   view++;
+  route = { page: id, ...detail };
+  screenIV = envelope?.iv;
+  lastSnapshot = undefined;
   clearInterval(timer);
   document.onpaste = null;
   app.inert = false;
@@ -101,6 +148,8 @@ function screen(id, title = '', back) {
   $('#back').onclick = back ?? null;
   main.querySelectorAll('input[type=password]').forEach(wireVisibility);
   app.scrollTop = 0;
+  // Wait for the page's synchronous setup, including programmatic values.
+  if (session) queueMicrotask(remember);
 }
 
 function sameVault(a, b) {
@@ -204,7 +253,7 @@ function auth() {
   });
 }
 
-function home() {
+function home(query = '') {
   screen('home');
   $('#empty').hidden = accounts.length !== 0;
   $('#filled').hidden = !accounts.length;
@@ -232,6 +281,8 @@ function home() {
     $('#cards').replaceChildren(cards);
     update();
   };
+  // This function is also a Back-button handler, which receives a click event.
+  if (typeof query === 'string') $('#query').value = query;
   $('#query').oninput = filter;
   filter();
   timer = setInterval(update, 250);
@@ -321,9 +372,9 @@ function fingerprint(item) {
   return [item.secret, item.algorithm, item.digits, item.period].join('/');
 }
 
-function editAccount(index) {
+function editAccount(index = null, draft) {
   const existing = accounts[index];
-  screen('editForm', existing ? '编辑账户' : '添加账户', home);
+  screen('editForm', existing ? '编辑账户' : '添加账户', home, { index });
   const secret = $('#secret');
   const fields = ['issuer', 'name', 'algorithm', 'digits', 'period'];
   const summary = () => {
@@ -340,6 +391,7 @@ function editAccount(index) {
     secret.value = account.secret;
     if (secret.type === 'text') $('.toggle', secret.parentElement).click();
     alertUser('');
+    remember();
     notify('已读取配置，请核对后保存。');
   };
   $('#advanced').oninput = summary;
@@ -350,7 +402,7 @@ function editAccount(index) {
     fill(existing);
     $('#secretLabel').textContent = '更换密钥（可选）';
     secret.placeholder = '留空保留原密钥';
-    $('#remove').onclick = () => confirmRemoval(index);
+    $('#remove').onclick = () => confirmRemoval(index, snapshot());
   } else {
     secret.required = true;
     const scan = file => run(async current => {
@@ -380,6 +432,11 @@ function editAccount(index) {
       }
     };
   }
+  if (draft) {
+    fill(draft.fields);
+    secret.value = draft.fields.secret;
+    $('#advanced').open = draft.advanced;
+  }
   submit(async current => {
     if (!existing && /^otpauth:/i.test(secret.value.trim())) {
       preview(secret.value);
@@ -397,10 +454,12 @@ function editAccount(index) {
   });
 }
 
-function confirmRemoval(index) {
+function confirmRemoval(index, draft) {
   const item = accounts[index];
-  const back = () => editAccount(index);
-  screen('delete', '删除这个账户？', back);
+  const back = () => editAccount(index, draft);
+  screen('delete', '删除这个账户？', back, {
+    index, fields: draft.fields, advanced: draft.advanced,
+  });
   $('.account').textContent = [item.issuer, item.name].filter(Boolean).join(' · ');
   $('#cancel').onclick = back;
   $('#destroy').onclick = () => run(current =>
@@ -425,7 +484,9 @@ function settings() {
 
 function importBackup(back) {
   const merge = !!session;
-  screen('importForm', merge ? '导入加密备份' : '恢复密钥库', back);
+  screen('importForm', merge ? '导入加密备份' : '恢复密钥库', back, {
+    back: back === settings ? 'preferences' : 'home',
+  });
   $('main p').textContent = merge
     ? '仅添加新账户。相同的密钥和验证码配置将跳过，当前主密码不变。'
     : '选择之前导出的秒钥备份。恢复后，使用该备份的主密码解锁。';
@@ -529,9 +590,17 @@ function activity(event) {
 for (const event of ['pointerdown', 'click', 'keydown', 'input', 'wheel', 'paste']) {
   document.addEventListener(event, activity, { capture: true, signal });
 }
+// Persist edits as they happen, since the browser can destroy a toolbar popup
+// before a close event is delivered. These events never extend idle time.
+for (const event of ['input', 'change', 'focusin', 'keyup', 'pointerup', 'select']) {
+  main.addEventListener(event, remember, { signal });
+}
+main.addEventListener('toggle', remember, { capture: true, signal });
+app.addEventListener('scroll', remember, { passive: true, signal });
 const idleTimer = setInterval(checkIdle, 500);
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) checkIdle();
+  if (document.hidden) remember();
+  else checkIdle();
 }, { signal });
 $('#close').onclick = lock;
 $('#settings').onclick = settings;
@@ -553,6 +622,7 @@ chrome.storage.onChanged.addListener(storageChanged);
 // The browser owns the native toolbar window. Never render, resize to the
 // login form, or request input focus while the host is dismissing it.
 function dispose() {
+  remember();
   view++;
   lifetime.abort();
   clearInterval(idleTimer);
@@ -560,6 +630,7 @@ function dispose() {
   clearTimeout(notice);
   document.onpaste = null;
   session = loginId = undefined;
+  route = lastSnapshot = undefined;
   accounts = [];
   for (const field of main.querySelectorAll('input')) field.value = '';
   main.replaceChildren();
@@ -572,6 +643,30 @@ window.addEventListener('pageshow', event => {
   if (event.persisted && signal.aborted) location.reload();
 });
 
+function resumePage(draft) {
+  if (!draft || (draft.index != null && !accounts[draft.index])) return home();
+  switch (draft.page) {
+    case 'home': home(draft.query); break;
+    case 'editForm': editAccount(draft.index, draft); break;
+    case 'delete': confirmRemoval(draft.index, draft); break;
+    case 'preferences': settings(); break;
+    case 'importForm': importBackup(draft.back === 'preferences' ? settings : home); break;
+    case 'changeForm': changePassword(); break;
+    default: return home();
+  }
+  app.scrollTop = draft.scrollTop;
+  const focus = draft.focus;
+  if (focus && !document.hidden && document.hasFocus()) {
+    const field = document.getElementById(focus.id);
+    field?.focus({ preventScroll: true });
+    if (field?.selectionStart != null && focus.start !== null && focus.end !== null) {
+      field.setSelectionRange(focus.start, focus.end);
+    }
+  }
+  // Passive reopening must not replace a newer draft from a different window.
+  lastSnapshot = JSON.stringify(snapshot());
+}
+
 async function restoreLogin() {
   const initial = view;
   const saved = await readLogin(envelope?.salt).catch(() => undefined);
@@ -582,6 +677,10 @@ async function restoreLogin() {
   try {
     const result = await resumeVault(saved.key, envelope);
     if (initial !== view) return;
+    const draft = saved.draft && saved.draftIV === envelope.iv
+      ? await openDraft(saved, envelope.iv, saved.draft).catch(() => undefined)
+      : undefined;
+    if (initial !== view) return;
     if (!isActive(lastActivity)) {
       auth();
       await checkAlarm();
@@ -589,7 +688,14 @@ async function restoreLogin() {
     }
     accounts = result.accounts.map(normalizeAccount);
     session = result.session;
-    home();
+    // Restoring focus fires focusin before the original selection is back.
+    // Never checkpoint that intermediate state.
+    restoring = true;
+    try {
+      resumePage(draft);
+    } finally {
+      restoring = false;
+    }
   } catch {
     if (initial === view) lock();
   }

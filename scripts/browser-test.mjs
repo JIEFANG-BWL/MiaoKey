@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
+import { openDraft } from '../extension/lib/draft.js';
 import { generateCode } from '../extension/lib/totp.js';
 
 const extension = process.argv[2] || fileURLToPath(new URL('../extension/', import.meta.url));
@@ -15,6 +16,11 @@ const changed = 'new smoke test password';
 const seed = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
 const example = { issuer: 'Example', secret: seed };
 const manual = { issuer: 'Manual', secret: seed + 'GEZDGNBVGY3TQOJQGEZA', algorithm: 'SHA256', digits: 8 };
+const search = 'bob@exa';
+const unfinished = {
+  issuer: 'Unfinished Demo', name: 'draft@example.org', secret: 'JBSWY3DPEH',
+  algorithm: 'SHA512', digits: '8', period: '45',
+};
 const idleMs = 30 * 60_000;
 
 async function launch(channel) {
@@ -40,7 +46,8 @@ async function launch(channel) {
 function checkNoPlaintext(data) {
   const encoded = JSON.stringify(data);
   for (const text of [password, changed, seed, 'Example', 'alice@example.com', 'Manual',
-    'Renamed', 'bob@example.org', '"Test"', '"carol"']) {
+    'Renamed', 'bob@example.org', '"Test"', '"carol"', search, '"alice"',
+    unfinished.issuer, unfinished.name, unfinished.secret]) {
     assert.ok(!encoded.includes(text), 'Unexpected plaintext in vault, session or backup');
   }
 }
@@ -56,6 +63,23 @@ async function checkSession(page, lastActivity) {
   const data = await page.evaluate(() => chrome.storage.session.get(null));
   checkNoPlaintext(data);
   assert.equal(data.unlock.lastActivity, lastActivity);
+}
+
+// The worker seals each input asynchronously. Wait for the complete synthetic
+// draft, not an earlier keystroke or a draft belonging to a previous vault IV.
+async function waitForDraft(page, matches) {
+  const vaultIV = await page.evaluate(async () => (await chrome.storage.local.get('vault')).vault.iv);
+  const limit = Date.now() + 5000;
+  do {
+    const login = await page.evaluate(async () => (await chrome.storage.session.get('unlock')).unlock);
+    if (login?.draft) {
+      checkEncrypted(login.draft);
+      const state = await openDraft(login, vaultIV, login.draft).catch(() => null);
+      if (state && matches(state)) return;
+    }
+    await delay(25);
+  } while (Date.now() < limit);
+  assert.fail('The session did not retain the expected encrypted draft');
 }
 
 async function checkLocked(page) {
@@ -196,7 +220,33 @@ async function smoke(channel) {
     await checkCode(page, 'Example', exampleCode);
     assert.equal(await field('#cards article').count(), 1);
 
+    // Closing the popup preserves incomplete input, including a partial secret.
+    // Back explicitly discards the form without ever saving it as an account.
+    const original = await storage();
     await field('#filled button.add').click();
+    await field('#issuer').fill(unfinished.issuer);
+    await field('#name').fill(unfinished.name);
+    await field('#advanced summary').click();
+    await field('#algorithm').selectOption(unfinished.algorithm);
+    await field('#digits').selectOption(unfinished.digits);
+    await field('#period').fill(unfinished.period);
+    await field('#secret').fill(unfinished.secret);
+    await waitForDraft(page, state => state.page === 'editForm' && state.index === null &&
+      state.advanced && Object.entries(unfinished).every(([key, value]) => state.fields[key] === value));
+    await checkSession(page, start);
+    await reopenAt(start);
+    await field('#secret').waitFor();
+    for (const [key, value] of Object.entries(unfinished)) {
+      assert.equal(await field('#' + key).inputValue(), value);
+    }
+    assert.equal(await field('#secret').getAttribute('type'), 'password');
+    assert.equal(await field('#advanced').evaluate(element => element.open), true);
+    assert.deepEqual(await storage(), original);
+    await field('#back').click();
+    await checkCode(page, 'Example', exampleCode);
+    assert.equal(await field('#cards article').count(), 1);
+    await field('#filled button.add').click();
+    assert.equal(await field('#secret').inputValue(), '');
     await field('#secret').fill(manual.secret);
     await field('#issuer').fill('Manual');
     await field('#name').fill('bob@example.org');
@@ -209,7 +259,12 @@ async function smoke(channel) {
     assert.equal(await field('#cards article').count(), 2);
     checkEncrypted(await storage());
 
-    await field('#query').fill('bob@');
+    await field('#query').fill(search);
+    await waitForDraft(page, state => state.page === 'home' && state.query === search);
+    await checkSession(page, start);
+    await reopenAt(start);
+    await checkCode(page, 'Manual', manualCode);
+    assert.equal(await field('#query').inputValue(), search);
     assert.equal(await field('#cards article').count(), 1);
     await field('.edit').click();
     assert.equal(await field('#secret').inputValue(), '');
@@ -292,27 +347,34 @@ async function smoke(channel) {
     await context.clock.setFixedTime(activity);
     await field('#query').pressSequentially('alice');
     assert.equal(await field('#cards article').count(), 1);
+    await waitForDraft(page, state => state.page === 'home' && state.query === 'alice');
     await checkSession(page, activity);
     const deadline = activity + idleMs;
     await reopenAt(deadline - 1);
     await checkCode(page, 'Example', await generateCode(example, deadline - 1));
+    assert.equal(await field('#query').inputValue(), 'alice');
     await checkSession(page, activity);
     await context.clock.setFixedTime(deadline);
     await checkLocked(page);
-    await page.reload();
+    // Move the clock back only with no login, so the next authentication
+    // uses a timestamp the real worker can accept for draft and alarm checks.
+    await reopenAt(start);
     await checkLocked(page);
 
     // The popup can also be absent throughout the entire idle interval. A new
     // instance must reject the expired session even if the alarm hasn't run.
     await submitPassword(changed);
-    await checkCode(page, 'Renamed', await generateCode(manual, deadline));
-    await checkSession(page, deadline);
-    await reopenAt(deadline + idleMs);
+    await checkCode(page, 'Renamed', manualCode);
+    assert.equal(await field('#query').inputValue(), '');
+    await checkSession(page, start);
+    await reopenAt(start + idleMs);
+    await checkLocked(page);
+    await reopenAt(start);
     await checkLocked(page);
 
     // An unsubmitted password still clears after two idle minutes.
     await field('#password').fill(changed);
-    await context.clock.setFixedTime(deadline + idleMs + 121_000);
+    await context.clock.setFixedTime(start + 121_000);
     await page.waitForFunction(() => document.querySelector('#password')?.value === '');
 
     // Reset only the throwaway browser profile, then test first-run recovery.
@@ -324,8 +386,6 @@ async function smoke(channel) {
     checkEncrypted(await storage());
     assert.deepEqual(await page.evaluate(() => window.violations), []);
 
-    // Leave no extension UI open. Backdate only the disposable test session
-    // and fire a real browser alarm, then observe cleanup from outside the UI.
     const worker = context.serviceWorkers().find(w => w.url() === 'chrome-extension://' + id + '/background.js');
     assert.ok(worker, 'Expected an active session worker');
     // The browser's Options entry offers a regular tab without an action bubble.
@@ -341,13 +401,17 @@ async function smoke(channel) {
     assert.equal(await field('#cards h2').textContent(), 'Example');
     assert.equal(page.url(), 'chrome-extension://' + id + '/popup.html');
     assert.deepEqual(await page.evaluate(() => window.violations), []);
-    const hasLogin = () => worker.evaluate(async () => !!(await chrome.storage.session.get('unlock')).unlock);
-    await page.evaluate(async ({ past, soon }) => {
-      const { unlock } = await chrome.storage.session.get('unlock');
-      await chrome.storage.session.set({ unlock: { ...unlock, lastActivity: past } });
-      await chrome.alarms.create('miaokey-idle', { when: soon });
-    }, { past: Date.now() - idleMs, soon: Date.now() + 1500 });
+    // Close before backdating. Otherwise the pagehide draft itself can discard
+    // an expired login and make the real alarm test pass for the wrong reason.
     await page.close();
+    const hasLogin = () => worker.evaluate(async () => !!(await chrome.storage.session.get('unlock')).unlock);
+    await worker.evaluate(timeout => navigator.locks.request('miaokey-login', async () => {
+      const { unlock } = await chrome.storage.session.get('unlock');
+      if (!unlock) throw new Error('Missing session before the alarm test');
+      const now = Date.now();
+      await chrome.storage.session.set({ unlock: { ...unlock, lastActivity: now - timeout + 1000 } });
+      await chrome.alarms.create('miaokey-idle', { when: now + 1500 });
+    }), idleMs);
     assert.equal(await hasLogin(), true);
     const limit = Date.now() + 8000;
     while (await hasLogin() && Date.now() < limit) await delay(150);
