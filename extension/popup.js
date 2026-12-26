@@ -1,14 +1,16 @@
 import { generateCode, normalizeAccount, parseOtpAuth } from './lib/totp.js';
-import { createVault, unlockVault, sealVault } from './lib/vault.js';
+import { createVault, unlockVault, resumeVault, sealVault } from './lib/vault.js';
+import { isActive, readLogin, startLogin, endLogin, checkAlarm } from './lib/session.js';
 import { readQr } from './lib/qr.js';
 
 const $ = (selector, parent = document) => parent.querySelector(selector);
 const main = $('main');
 const app = $('#app');
 const template = id => $('#' + id).content.cloneNode(true);
-const IDLE_MS = 120_000;
+const PASSWORD_IDLE_MS = 120_000;
 let envelope;
 let session;
+let loginId;
 let accounts = [];
 let writing;
 let view = 0;
@@ -150,14 +152,26 @@ function confirmedPassword() {
   return password;
 }
 
-function openVault(result) {
-  accounts = result.accounts.map(normalizeAccount);
+async function openVault(result, current) {
+  const items = result.accounts.map(normalizeAccount);
+  const id = crypto.randomUUID();
+  loginId = id;
+  const started = await startLogin(id, result.session.salt, result.unlockKey, current)
+    .catch(() => undefined);
+  if (!current()) return;
+  if (started === undefined) {
+    auth();
+    alertUser('密钥库已保存，但未能建立解锁会话。请重新打开扩展并使用当前主密码。');
+    return;
+  }
+  accounts = items;
   session = result.session;
-  lastActivity = Date.now();
+  lastActivity = started;
   home();
 }
 
 function auth() {
+  loginId = undefined;
   session = undefined;
   accounts = [];
   screen('auth');
@@ -165,7 +179,7 @@ function auth() {
   $('.welcome h1').textContent = first ? '创建本地密钥库' : '解锁密钥库';
   $('.welcome p').textContent = first
     ? '主密码用于加密本机上的验证密钥，遗忘后无法找回。'
-    : '输入主密码，查看你的动态验证码。';
+    : '解锁后，连续 30 分钟无操作会自动锁定。';
   $('#again').hidden = !first;
   $('#confirm').disabled = !first;
   $('#enter').textContent = first ? '创建密钥库' : '解锁';
@@ -177,10 +191,10 @@ function auth() {
   submit(async current => {
     if (first) {
       const result = await createVault(confirmedPassword());
-      if (await persist(result.envelope, current) && current()) openVault(result);
+      if (await persist(result.envelope, current) && current()) await openVault(result, current);
     } else {
       const result = await unlockVault($('#password').value, envelope);
-      if (current()) openVault(result);
+      if (current()) await openVault(result, current);
     }
   });
 }
@@ -427,7 +441,7 @@ function importBackup(back) {
     if (!merge) {
       // Start a fresh encryption context and retain only validated fields.
       const restored = await createVault(password, imported);
-      if (await persist(restored.envelope, current) && current()) openVault(restored);
+      if (await persist(restored.envelope, current) && current()) await openVault(restored, current);
       return;
     }
     const seen = new Set(accounts.map(fingerprint));
@@ -451,40 +465,109 @@ function changePassword() {
     if (!current()) return;
     const next = await createVault(password, accounts);
     if (await persist(next.envelope, current) && current()) {
-      openVault(next);
-      notify('主密码已更新，请重新备份。');
+      await openVault(next, current);
+      if (session) notify('主密码已更新，请重新备份。');
     }
   });
 }
 
-function checkIdle() {
-  const elapsed = Date.now() - lastActivity;
-  if (elapsed >= 0 && elapsed < IDLE_MS) return;
-  if (session || $('#password')?.value || $('#confirm')?.value || $('#file')?.files.length) {
-    auth();
-    lastActivity = Date.now();
-  }
+function lock() {
+  const id = loginId;
+  auth();
+  if (!id) return;
+  // Ask the worker to finish even after the popup is gone. Fall back to
+  // local revocation if messaging is unavailable during a worker restart.
+  chrome.runtime.sendMessage({ type: 'lock', id })
+    .catch(() => false)
+    .then(ok => ok || endLogin(id))
+    .catch(() => alertUser('无法清除登录状态，请完全退出浏览器。'));
 }
 
-for (const event of ['pointerdown', 'keydown', 'input', 'wheel', 'paste']) {
-  document.addEventListener(event, () => {
-    checkIdle();
-    lastActivity = Date.now();
-  }, { capture: true, passive: true });
+function checkIdle() {
+  const now = Date.now();
+  if (session) {
+    if (isActive(lastActivity, now)) return true;
+    // A suspended view may not have received another popup's latest activity.
+    // Hide this view immediately, but expire only a genuinely idle shared login.
+    auth();
+    void checkAlarm();
+    return false;
+  }
+  if (now >= lastActivity && now - lastActivity < PASSWORD_IDLE_MS) return true;
+  if ($('#password')?.value || $('#confirm')?.value || $('#file')?.files.length) {
+    auth();
+    lastActivity = now;
+    return false;
+  }
+  return true;
 }
-setInterval(checkIdle, 1000);
+
+function activity(event) {
+  if (!event.isTrusted) return;
+  if (!checkIdle()) {
+    event.stopImmediatePropagation();
+    event.preventDefault();
+    return;
+  }
+  const timestamp = Date.now();
+  if (timestamp === lastActivity) return;
+  lastActivity = timestamp;
+  if (!session || event.target.closest?.('#close')) return;
+  const id = loginId;
+  chrome.runtime.sendMessage({ type: 'touch', id, timestamp })
+    .catch(() => false)
+    .then(ok => {
+      if (!ok && id === loginId) lock();
+    });
+}
+
+for (const event of ['pointerdown', 'click', 'keydown', 'input', 'wheel', 'paste']) {
+  document.addEventListener(event, activity, { capture: true });
+}
+setInterval(checkIdle, 500);
 document.addEventListener('visibilitychange', checkIdle);
+// Clear this view's plaintext on close without revoking the shared login.
 window.addEventListener('pagehide', auth);
-$('#close').onclick = auth;
+$('#close').onclick = lock;
 $('#settings').onclick = settings;
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'session' && changes.unlock && loginId) {
+    const next = changes.unlock.newValue;
+    if (next?.id !== loginId) auth();
+    else lastActivity = Math.max(lastActivity, next.lastActivity);
+    return;
+  }
   if (area !== 'local' || !changes.vault) return;
   const next = changes.vault.newValue;
   if (!sameVault(next, envelope) && !(writing && sameVault(next, writing))) externalChange(next);
 });
+
+async function restoreLogin() {
+  const initial = view;
+  const saved = await readLogin(envelope?.salt).catch(() => undefined);
+  if (initial !== view) return;
+  if (!saved) return auth();
+  loginId = saved.id;
+  lastActivity = saved.lastActivity;
+  try {
+    const result = await resumeVault(saved.key, envelope);
+    if (initial !== view) return;
+    if (!isActive(lastActivity)) {
+      auth();
+      await checkAlarm();
+      return;
+    }
+    accounts = result.accounts.map(normalizeAccount);
+    session = result.session;
+    home();
+  } catch {
+    if (initial === view) lock();
+  }
+}
+
 try {
   envelope = (await chrome.storage.local.get('vault')).vault;
-  auth();
+  await restoreLogin();
 } catch {
   alertUser('无法打开本地密钥库。请重新打开扩展，切勿卸载。');
 }

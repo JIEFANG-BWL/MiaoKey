@@ -1,5 +1,6 @@
 // A version fixes the entire crypto suite. Imported files cannot choose a KDF
-// cost, tag length or algorithm. Only the encrypted envelope goes to storage.
+// cost, tag length or algorithm. Only the envelope may be persisted or exported.
+// The separate unlockKey is sensitive and intended only for trusted session memory.
 const FORMAT = 'MiaoKey';
 const VERSION = 1;
 const ITERATIONS = 600_000;
@@ -41,7 +42,7 @@ function checkAccounts(accounts) {
   }
 }
 
-async function makeSession(password, salt) {
+async function deriveBytes(password, salt) {
   if (typeof password !== 'string' || password.length > 256 ||
       /[\u0000-\u001f\u007f\ud800-\udfff]/u.test(password)) {
     throw new Error('主密码过长或含无效字符。');
@@ -51,18 +52,20 @@ async function makeSession(password, salt) {
   }
   const bytes = encoder.encode(password);
   try {
-    const material = await crypto.subtle.importKey('raw', bytes, 'PBKDF2', false, ['deriveKey']);
-    const key = await crypto.subtle.deriveKey(
+    const material = await crypto.subtle.importKey('raw', bytes, 'PBKDF2', false, ['deriveBits']);
+    return new Uint8Array(await crypto.subtle.deriveBits(
       { name: 'PBKDF2', hash: 'SHA-256', iterations: ITERATIONS, salt },
       material,
-      { name: 'AES-GCM', length: 256 },
-      false,
-      ['encrypt', 'decrypt'],
-    );
-    return Object.freeze({ key, salt: encode64(salt) });
+      256,
+    ));
   } finally {
     bytes.fill(0);
   }
+}
+
+async function makeSession(keyBytes, salt) {
+  const key = await crypto.subtle.importKey('raw', keyBytes, 'AES-GCM', false, ['encrypt', 'decrypt']);
+  return Object.freeze({ key, salt: encode64(salt) });
 }
 
 function gcm(session, iv) {
@@ -71,9 +74,15 @@ function gcm(session, iv) {
 }
 
 export async function createVault(password, accounts = []) {
-  const session = await makeSession(password, crypto.getRandomValues(new Uint8Array(16)));
-  const envelope = await sealVault(session, accounts);
-  return { session, accounts, envelope };
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const keyBytes = await deriveBytes(password, salt);
+  try {
+    const session = await makeSession(keyBytes, salt);
+    const envelope = await sealVault(session, accounts);
+    return { session, accounts, envelope, unlockKey: encode64(keyBytes) };
+  } finally {
+    keyBytes.fill(0);
+  }
 }
 
 export async function sealVault(session, accounts) {
@@ -95,7 +104,7 @@ export async function sealVault(session, accounts) {
   }
 }
 
-export async function unlockVault(password, envelope) {
+function readEnvelope(envelope) {
   const fields = ['format', 'version', 'salt', 'iv', 'ciphertext'];
   if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope) ||
       Object.keys(envelope).length !== fields.length ||
@@ -108,7 +117,11 @@ export async function unlockVault(password, envelope) {
   const ivBytes = decode64(iv, 12);
   // Smallest plaintext is [] and every ciphertext includes a 16-byte GCM tag.
   const encrypted = decode64(ciphertext, 2 + 16, MAX_BYTES + 16);
-  const session = await makeSession(password, saltBytes);
+  return { saltBytes, ivBytes, encrypted, envelope: { format, version, salt, iv, ciphertext } };
+}
+
+async function openVault(keyBytes, { saltBytes, ivBytes, encrypted, envelope }) {
+  const session = await makeSession(keyBytes, saltBytes);
   let plaintext;
   try {
     plaintext = new Uint8Array(await crypto.subtle.decrypt(gcm(session, ivBytes), session.key, encrypted));
@@ -125,5 +138,25 @@ export async function unlockVault(password, envelope) {
   }
   // The app normalizes individual account fields before use or import.
   checkAccounts(accounts);
-  return { session, accounts, envelope: { format, version, salt, iv, ciphertext } };
+  return { session, accounts, envelope };
+}
+
+export async function unlockVault(password, envelope) {
+  const parsed = readEnvelope(envelope);
+  const keyBytes = await deriveBytes(password, parsed.saltBytes);
+  try {
+    const result = await openVault(keyBytes, parsed);
+    return { ...result, unlockKey: encode64(keyBytes) };
+  } finally {
+    keyBytes.fill(0);
+  }
+}
+
+export async function resumeVault(unlockKey, envelope) {
+  const keyBytes = decode64(unlockKey, 32);
+  try {
+    return await openVault(keyBytes, readEnvelope(envelope));
+  } finally {
+    keyBytes.fill(0);
+  }
 }

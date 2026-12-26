@@ -3,14 +3,19 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
+import { generateCode } from '../extension/lib/totp.js';
 
 const extension = process.argv[2] || fileURLToPath(new URL('../extension/', import.meta.url));
 const fixture = fileURLToPath(new URL('../tests/fixtures/totp.png', import.meta.url));
 const password = 'MiaoKey smoke test only';
+const changed = 'new smoke test password';
 // The QR and manual accounts use the public SHA-1 and SHA-256 fixtures from RFC 6238.
 const seed = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
-const instant = new Date(1234567890 * 1000);
+const example = { issuer: 'Example', secret: seed };
+const manual = { issuer: 'Manual', secret: seed + 'GEZDGNBVGY3TQOJQGEZA', algorithm: 'SHA256', digits: 8 };
+const idleMs = 30 * 60_000;
 
 async function launch(channel) {
   // An empty profile path creates a disposable profile. CDP uses Playwright's
@@ -32,12 +37,31 @@ async function launch(channel) {
   }
 }
 
-function checkEncrypted(data) {
+function checkNoPlaintext(data) {
   const encoded = JSON.stringify(data);
-  assert.ok(encoded.includes('"ciphertext"'), 'Missing encrypted payload');
-  for (const text of [password, seed, 'Example', 'alice@example.com', 'Manual', 'bob@example.org']) {
-    assert.ok(!encoded.includes(text), 'Unexpected plaintext in vault or backup');
+  for (const text of [password, changed, seed, 'Example', 'alice@example.com', 'Manual',
+    'Renamed', 'bob@example.org', '"Test"', '"carol"']) {
+    assert.ok(!encoded.includes(text), 'Unexpected plaintext in vault, session or backup');
   }
+}
+
+function checkEncrypted(data) {
+  assert.ok(JSON.stringify(data).includes('"ciphertext"'), 'Missing encrypted payload');
+  checkNoPlaintext(data);
+}
+
+async function checkSession(page, lastActivity) {
+  await page.waitForFunction(async expected =>
+    (await chrome.storage.session.get('unlock')).unlock?.lastActivity === expected, lastActivity);
+  const data = await page.evaluate(() => chrome.storage.session.get(null));
+  checkNoPlaintext(data);
+  assert.equal(data.unlock.lastActivity, lastActivity);
+}
+
+async function checkLocked(page) {
+  await page.locator('#enter').waitFor();
+  assert.equal(await page.locator('.code').count(), 0);
+  await page.waitForFunction(async () => Object.keys(await chrome.storage.session.get(null)).length === 0);
 }
 
 async function checkCode(page, issuer, expected) {
@@ -58,28 +82,43 @@ async function smoke(channel) {
       issues.push('Unexpected network request');
       return route.abort();
     });
-    const page = await context.newPage();
-    page.on('pageerror', error => issues.push(error.message));
-    page.on('console', message => {
+    context.on('weberror', error => issues.push(error.error().message));
+    context.on('console', message => {
       if (message.type() === 'error') issues.push(message.text());
     });
-    page.on('requestfailed', request => {
+    context.on('requestfailed', request => {
       if (!request.url().startsWith('blob:')) issues.push(request.failure()?.errorText);
     });
-    // Freeze Date only, leaving asynchronous rendering, workers and timers running.
-    await page.clock.setFixedTime(instant);
-    await page.addInitScript(() => {
+    // The worker and browser alarms use the system clock. Keep the simulated
+    // activity at +15 min in the recent past, before testing the deadline.
+    const start = Date.now() - 16 * 60_000;
+    const exampleCode = await generateCode(example, start);
+    const manualCode = await generateCode(manual, start);
+    await context.clock.setFixedTime(start);
+    await context.addInitScript(() => {
+      if (location.protocol !== 'chrome-extension:' || window.testClipboard) return;
       window.violations = [];
       document.addEventListener('securitypolicyviolation', event => {
         window.violations.push(event.effectiveDirective);
       });
       // Never read or write the machine's actual clipboard.
       window.testClipboard = { async writeText(value) { window.copied = value; } };
-      Object.defineProperty(navigator, 'clipboard', { value: window.testClipboard });
+      Object.defineProperty(navigator, 'clipboard', { value: window.testClipboard, configurable: true });
       document.execCommand = () => { throw new Error('Legacy clipboard access'); };
     });
-    await page.goto('chrome-extension://' + id + '/popup.html');
-    assert.equal(await page.evaluate(() => chrome.runtime.id), id);
+    const openPopup = async () => {
+      const popup = await context.newPage();
+      await popup.goto('chrome-extension://' + id + '/popup.html');
+      assert.equal(await popup.evaluate(() => chrome.runtime.id), id);
+      return popup;
+    };
+    let page = await openPopup();
+    const reopenAt = async time => {
+      assert.deepEqual(await page.evaluate(() => window.violations), []);
+      await page.close();
+      await context.clock.setFixedTime(time);
+      page = await openPopup();
+    };
     const storage = () => page.evaluate(() => chrome.storage.local.get(null));
     const field = selector => page.locator(selector);
     const submitPassword = async value => {
@@ -95,20 +134,23 @@ async function smoke(channel) {
     await page.waitForFunction(() => document.querySelector('#issuer')?.value === 'Example');
     assert.equal(await field('#name').inputValue(), 'alice@example.com');
     await field('#save').click();
-    await checkCode(page, 'Example', '005924');
+    await checkCode(page, 'Example', exampleCode);
     checkEncrypted(await storage());
+    await checkSession(page, start);
     assert.ok(await page.evaluate(() => !!window.testClipboard && navigator.clipboard === window.testClipboard));
     await field('.copy').click();
-    await page.waitForFunction(() => window.copied === '005924');
+    await page.waitForFunction(expected => window.copied === expected, exampleCode);
 
     await field('#close').click();
-    await field('#password').waitFor();
-    assert.equal(await field('.code').count(), 0);
+    await checkLocked(page);
+    await page.reload();
+    await checkLocked(page);
     await submitPassword('wrong smoke password');
     await field('#alert').waitFor();
-    assert.equal(await field('.code').count(), 0);
+    await checkLocked(page);
     await submitPassword(password);
-    await checkCode(page, 'Example', '005924');
+    await checkCode(page, 'Example', exampleCode);
+    await checkSession(page, start);
 
     await field('#settings').click();
     const [download] = await Promise.all([page.waitForEvent('download'), field('#backup').click()]);
@@ -124,19 +166,19 @@ async function smoke(channel) {
     });
     await field('#password').fill(password);
     await field('#read').click();
-    await checkCode(page, 'Example', '005924');
+    await checkCode(page, 'Example', exampleCode);
     assert.equal(await field('#cards article').count(), 1);
 
     await field('#filled button.add').click();
-    await field('#secret').fill(seed + 'GEZDGNBVGY3TQOJQGEZA');
+    await field('#secret').fill(manual.secret);
     await field('#issuer').fill('Manual');
     await field('#name').fill('bob@example.org');
     await field('#advanced summary').click();
     await field('#algorithm').selectOption('SHA256');
     await field('#digits').selectOption('8');
     await field('#save').click();
-    await checkCode(page, 'Manual', '91819424');
-    await checkCode(page, 'Example', '005924');
+    await checkCode(page, 'Manual', manualCode);
+    await checkCode(page, 'Example', exampleCode);
     assert.equal(await field('#cards article').count(), 2);
     checkEncrypted(await storage());
 
@@ -146,23 +188,27 @@ async function smoke(channel) {
     assert.equal(await field('#secret').inputValue(), '');
     await field('#issuer').fill('Renamed');
     await field('#save').click();
-    await checkCode(page, 'Renamed', '91819424');
+    await checkCode(page, 'Renamed', manualCode);
 
     // Password rotation re-encrypts existing entries. An old backup remains
     // readable with its own password and cannot overwrite local accounts.
-    const changed = 'new smoke test password';
     await field('#settings').click();
     await field('#change').click();
     await field('#old').fill(password);
     await field('#password').fill(changed);
     await field('#confirm').fill(changed);
     await field('form .primary').click();
-    await checkCode(page, 'Renamed', '91819424');
+    await checkCode(page, 'Renamed', manualCode);
+    await checkSession(page, start);
     await page.reload();
+    await checkCode(page, 'Renamed', manualCode);
+    await field('#close').click();
+    await checkLocked(page);
     await submitPassword(password);
     await field('#alert').waitFor();
+    await checkLocked(page);
     await submitPassword(changed);
-    await checkCode(page, 'Renamed', '91819424');
+    await checkCode(page, 'Renamed', manualCode);
     await field('#settings').click();
     await field('#merge').click();
     const before = await storage();
@@ -181,7 +227,7 @@ async function smoke(channel) {
     assert.deepEqual(await storage(), before);
     await field('#back').click();
     await field('#back').click();
-    await checkCode(page, 'Renamed', '91819424');
+    await checkCode(page, 'Renamed', manualCode);
 
     const uri = 'otpauth://totp/Test:carol?secret=' + seed + '&period=60&issuer=Test';
     await field('#filled button.add').click();
@@ -193,11 +239,40 @@ async function smoke(channel) {
     await field('#save').click();
     await field('#cards article').nth(2).waitFor();
 
-    await page.clock.setFixedTime(new Date(instant.getTime() + 121000));
-    await field('#enter').waitFor();
-    assert.equal(await field('.code').count(), 0);
+    // Opening another popup restores the session without extending its deadline.
+    await checkSession(page, start);
+    const resumed = start + 10 * 60_000;
+    await reopenAt(resumed);
+    await checkCode(page, 'Example', await generateCode(example, resumed));
+    await checkSession(page, start);
+
+    // Trusted keystrokes move the deadline. Close the popup and advance beyond
+    // the original deadline, stopping 1 ms before the new one.
+    const activity = start + 15 * 60_000;
+    await context.clock.setFixedTime(activity);
+    await field('#query').pressSequentially('alice');
+    assert.equal(await field('#cards article').count(), 1);
+    await checkSession(page, activity);
+    const deadline = activity + idleMs;
+    await reopenAt(deadline - 1);
+    await checkCode(page, 'Example', await generateCode(example, deadline - 1));
+    await checkSession(page, activity);
+    await context.clock.setFixedTime(deadline);
+    await checkLocked(page);
+    await page.reload();
+    await checkLocked(page);
+
+    // The popup can also be absent throughout the entire idle interval. A new
+    // instance must reject the expired session even if the alarm hasn't run.
+    await submitPassword(changed);
+    await checkCode(page, 'Renamed', await generateCode(manual, deadline));
+    await checkSession(page, deadline);
+    await reopenAt(deadline + idleMs);
+    await checkLocked(page);
+
+    // An unsubmitted password still clears after two idle minutes.
     await field('#password').fill(changed);
-    await page.clock.setFixedTime(new Date(instant.getTime() + 242000));
+    await context.clock.setFixedTime(deadline + idleMs + 121_000);
     await page.waitForFunction(() => document.querySelector('#password')?.value === '');
 
     // Reset only the throwaway browser profile, then test first-run recovery.
@@ -208,6 +283,22 @@ async function smoke(channel) {
     assert.equal(await field('#cards h2').textContent(), 'Example');
     checkEncrypted(await storage());
     assert.deepEqual(await page.evaluate(() => window.violations), []);
+
+    // Leave no extension UI open. Backdate only the disposable test session
+    // and fire a real browser alarm, then observe cleanup from outside the UI.
+    const worker = context.serviceWorkers().find(w => w.url() === 'chrome-extension://' + id + '/background.js');
+    assert.ok(worker, 'Expected an active session worker');
+    const hasLogin = () => worker.evaluate(async () => !!(await chrome.storage.session.get('unlock')).unlock);
+    await page.evaluate(async ({ past, soon }) => {
+      const { unlock } = await chrome.storage.session.get('unlock');
+      await chrome.storage.session.set({ unlock: { ...unlock, lastActivity: past } });
+      await chrome.alarms.create('miaokey-idle', { when: soon });
+    }, { past: Date.now() - idleMs, soon: Date.now() + 1500 });
+    await page.close();
+    assert.equal(await hasLogin(), true);
+    const limit = Date.now() + 8000;
+    while (await hasLogin() && Date.now() < limit) await delay(150);
+    assert.equal(await hasLogin(), false, 'The background alarm did not expire the session');
     assert.deepEqual(issues, []);
     console.log(channel, context.browser().version(), 'passed');
   } finally {

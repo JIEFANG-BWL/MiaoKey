@@ -196,6 +196,7 @@ article {
 .note { background: var(--tint); border-radius: 12px; padding: 15px; }
 .note h2 { gap: 6px; font-size: 14px; color: var(--accent); margin-bottom: 6px; }
 .note p { color: #3a635a; }
+.note p + p { margin-top: 6px; }
 nav { margin-top: 15px; background: var(--paper); border-radius: 13px; overflow: hidden; border: 1px solid var(--edge); }
 nav button { width: 100%; padding: 15px; border-radius: 0; gap: 10px; font-weight: 500; }
 nav button:hover { background: #f3fbf9; }

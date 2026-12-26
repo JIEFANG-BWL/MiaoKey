@@ -12,10 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "extension"
 DIST = ROOT / "dist"
 REQUIRED = {
-    "manifest.json", "popup.html", "popup.js", "popup.css",
+    "manifest.json", "popup.html", "popup.js", "popup.css", "background.js",
     "icons/16.png", "icons/32.png", "icons/48.png", "icons/128.png",
     "icons/brand.svg", "icons/dial.svg",
-    "lib/totp.js", "lib/vault.js", "lib/qr.js",
+    "lib/totp.js", "lib/vault.js", "lib/qr.js", "lib/session.js",
     "vendor/jsQR.js", "vendor/jsQR.LICENSE", "vendor/NOTICE.md",
 }
 
