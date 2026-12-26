@@ -1,0 +1,11 @@
+dist/
+node_modules/
+*.local
+.env*
+*.pem
+*.crx
+*.log
+.DS_Store
+Thumbs.db
+MiaoKey-backup-*.json
+__pycache__/

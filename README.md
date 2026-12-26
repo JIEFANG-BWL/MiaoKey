@@ -1,0 +1,78 @@
+# 秒钥 MiaoKey
+
+一个离线生成两步验证码的浏览器扩展，支持桌面版 **Microsoft Edge** 和 **Google Chrome**。在工具栏打开秒钥，输入主密码，即可查看动态验证码和剩余秒数。点击数字或「复制」会把不含空格的验证码写入剪贴板。
+
+[下载安装包](https://github.com/JIEFANG-BWL/MiaoKey/releases/latest) · [安装步骤](#安装) · [备份与迁移](#备份与迁移) · [隐私与安全](#隐私与安全)
+
+<p>
+  <img src="docs/home.png" width="320" alt="秒钥主界面，列出三个演示账户、验证码和倒计时">
+  &nbsp;
+  <img src="docs/add.png" width="320" alt="通过二维码、配置链接或 Base32 密钥添加账户">
+</p>
+
+截图和测试只使用演示账户与公开测试密钥。请勿用这些密钥保护自己的账户。
+
+## 安装
+
+1. 在 [Releases](https://github.com/JIEFANG-BWL/MiaoKey/releases/latest) 下载 `MiaoKey-版本号.zip`。解压到准备长期保留的目录，确认目录内有 `manifest.json`。直接使用仓库源码时，选择其中的 `extension` 目录即可，无需构建。
+2. 在地址栏打开对应的扩展管理页，启用「开发人员模式」或「开发者模式」。
+3. 点击「加载解压缩的扩展」或「加载已解压的扩展程序」，选择第 1 步中包含 `manifest.json` 的文件夹。在浏览器工具栏固定秒钥。
+
+| 浏览器 | 扩展管理页 | 官方操作说明 |
+| --- | --- | --- |
+| Microsoft Edge | `edge://extensions/` | [旁加载扩展](https://learn.microsoft.com/zh-cn/microsoft-edge/extensions-chromium/getting-started/extension-sideloading) |
+| Google Chrome | `chrome://extensions/` | [加载已解压的扩展](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked) |
+
+此版本通过 GitHub 分发，需手动更新。更新前先导出备份。将新版文件放入原目录，再从扩展管理页重新加载。**请勿先卸载**，卸载会清除扩展的[本机数据](https://developer.chrome.com/docs/extensions/reference/api/storage#property-local)。
+
+## 绑定一个网站
+
+1. 第一次打开秒钥时，设置一个独立的长主密码，至少 10 个字符。请妥善保管，秒钥无法代为找回。
+2. 在网站的账户安全设置中开启两步验证，选择「身份验证器应用」。先截取单个二维码，或复制网站提供的设置密钥，再打开秒钥，避免切换页面时弹窗关闭。
+3. 点击「添加」。可直接粘贴截图，选择 PNG 或 JPEG 图片，或输入 Base32 密钥或 `otpauth://totp/` 配置链接。图片最大 8 MiB，最长边 4096 像素，总计不超过 1200 万像素。
+4. 核对服务名、账号和参数，点击「保存账户」。手动录入时，服务名和账号至少填一项。点击验证码，将其填回网站完成绑定，并单独保存网站提供的恢复码。
+5. 建议在保留已登录会话的情况下验证一次新登录，然后导出加密备份。
+
+秒钥支持 [RFC 6238 TOTP](https://www.rfc-editor.org/rfc/rfc6238) 和常见的 [otpauth 配置格式](https://github.com/google/google-authenticator/wiki/Key-Uri-Format)。默认使用 SHA-1、6 位、30 秒，可选 SHA-256 或 SHA-512、8 位和 5 至 300 秒的整数周期。密钥至少需要 16 个 Base32 字符。暂不支持 HOTP、短信、推送确认或批量迁移二维码。
+
+如果网站拒绝验证码，先检查电脑的自动对时设置，再核对账户、密钥、算法、位数和刷新周期。临近倒计时结束时，等新一轮验证码出现再试。
+
+## 备份与迁移
+
+- **导出**　解锁后点击右上角「设置与备份」→「导出加密备份」。确认下载完成，将 JSON 文件单独保存在安全位置。添加、删除、修改账户或更换主密码后，重新备份。
+- **迁移到新浏览器**　在首次使用页面选择「从加密备份恢复」，选择文件并输入导出时的主密码。恢复后仍使用该密码。两个浏览器的数据各自独立，后续改动不会自动同步。
+- **合并到已有密钥库**　在「设置与备份」中选择「导入加密备份」。相同密钥、算法、位数和周期的账户会跳过，本地标签和主密码保持不变。
+- **忘记密码**　修改主密码不会让旧备份失效。有旧备份和对应密码时，可在另一浏览器配置中恢复。否则需要使用各网站的恢复码或账户恢复流程重新绑定。
+
+请不要将自己的 JSON 备份、二维码、配置链接、密钥或恢复码上传到公开仓库、Issue 或聊天中。
+
+## 隐私与安全
+
+- Manifest V3 仅申请 `storage`。没有网页访问权限、内容脚本、后台服务、统计上报或云同步。扩展页面的内容安全策略禁止网络连接。二维码通过本地 [jsQR](extension/vendor/NOTICE.md) 在独立 Worker 里读取。
+- 主密码通过 Web Crypto 的 [PBKDF2-HMAC-SHA-256](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#pbkdf2) 派生密钥，使用 600,000 次迭代和随机 16 字节盐。账户信息及密钥整体使用 AES-256-GCM 加密，每次写入重新生成 [96 位 IV](https://developer.mozilla.org/en-US/docs/Web/API/AesGcmParams) 并附 128 位验证标签。本地和备份只保存版本、加密参数和密文。主密码不写入扩展存储。
+- 关闭弹窗即结束当前会话。弹窗闲置 2 分钟后自动锁定，也可以手动锁定。复制的验证码可能保留在系统剪贴板历史中。绑定二维码、原始截图和剪贴板中的密钥也需要自行妥善处理。
+- 本项目尚未经过独立安全审计。设备被控制、扩展目录被修改或主密码泄露都可能使本地保护失效。将登录密码和验证码保存在同一设备会增加设备失陷时的风险。[一次性验证码不能抵御钓鱼](https://pages.nist.gov/800-63-4/sp800-63b.html)。高价值账户建议优先使用网站支持的通行密钥或硬件安全密钥，并保留独立的恢复方式。
+
+## 开发与验证
+
+扩展直接加载 `extension/` 中的静态文件。只需 Node.js 22+ 即可运行单元测试。发布包使用 Python 3.9+ 标准库生成，包含固定文件清单和 SHA-256 校验文件，输出至 `dist/`。
+
+```sh
+npm test
+python scripts/package.py
+```
+
+单元测试覆盖 RFC 6238 附录 B 的 18 个标准样例、配置解析、时间边界、二维码解码、备份格式、密码错误与篡改检测。
+
+可选的端到端测试需要本机安装 Chrome 和 Edge。测试使用独立的临时配置和模拟剪贴板，通过 Playwright 的私有调试管道加载本地扩展。可传入解压后的扩展绝对路径作为脚本参数。
+
+```sh
+npm install --no-save --ignore-scripts --no-package-lock playwright-core@1.65.1
+node scripts/browser-test.mjs
+```
+
+在 Windows 上可用下列命令计算发布包的 SHA-256，与同一版本的 `.sha256` 文件比对。
+
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath .\MiaoKey-1.0.0.zip
+```

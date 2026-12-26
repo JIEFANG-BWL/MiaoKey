@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>秒钥 MiaoKey</title>
+  <link rel="stylesheet" href="popup.css">
+  <script type="module" src="popup.js"></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="lock" viewBox="0 0 24 24"><rect x="4.5" y="10" width="15" height="11" rx="3"/><path d="M7.5 10V7a4.5 4.5 0 0 1 9 0v3M12 14.5v2"/></symbol>
+    <symbol id="key" viewBox="0 0 24 24"><circle cx="15.8" cy="8.2" r="5.8"/><path d="m11.7 12.3-9 9M5 19l2 2m1-5 2 2m7-11h.1"/></symbol>
+    <symbol id="options" viewBox="0 0 24 24"><path d="M4 7h8m6 0h2M4 17h2m6 0h8"/><circle cx="15" cy="7" r="3"/><circle cx="9" cy="17" r="3"/></symbol>
+    <symbol id="left" viewBox="0 0 24 24"><path d="m11 5-7 7 7 7m-7-7h16"/></symbol>
+    <symbol id="next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="edit" viewBox="0 0 24 24"><path d="M15 5.5 18.5 9M3 21l4.5-1 13-13a2.5 2.5 0 0 0-3.5-3.5l-13 13Z"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="12" height="12" rx="2.5"/><path d="M15 5.5A2.5 2.5 0 0 0 12.5 3H5.6A2.6 2.6 0 0 0 3 5.6v7A2.4 2.4 0 0 0 5.5 15"/></symbol>
+    <symbol id="tick" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="export" viewBox="0 0 24 24"><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3M12 3v12m-5-5 5 5 5-5"/></symbol>
+    <symbol id="import" viewBox="0 0 24 24"><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3M12 15V3m-5 5 5-5 5 5"/></symbol>
+    <symbol id="qr" viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h4v4h-3m-4 0v-2m7-5h.01"/></symbol>
+    <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12q10-16 20 0-10 16-20 0Z"/><circle cx="12" cy="12" r="3.2"/></symbol>
+    <symbol id="crossed" viewBox="0 0 24 24"><path d="M3 3l18 18M10 5q7-2 12 7l-3 4m-3 2q-8 4-14-6l3-4"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5Z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+  </svg>
+
+  <div id="app">
+    <header>
+      <div id="brand"><img src="icons/brand.svg" alt="" width="35" height="35"><strong>秒钥</strong><span>MiaoKey</span></div>
+      <div id="tools" hidden>
+        <button id="settings" class="icon" aria-label="设置与备份" title="设置与备份"><svg><use href="#options"/></svg></button>
+        <button id="close" class="icon" aria-label="立即锁定" title="立即锁定"><svg><use href="#lock"/></svg></button>
+      </div>
+      <span id="local"><svg><use href="#shield"/></svg>本机加密</span>
+    </header>
+    <div id="bar" hidden>
+      <button id="back" class="icon" aria-label="返回"><svg><use href="#left"/></svg></button>
+      <h1></h1>
+    </div>
+    <main></main>
+    <aside id="alert" role="alert" hidden></aside>
+  </div>
+  <div id="toast" role="status" hidden></div>
+
+  <template id="auth">
+    <div class="welcome">
+      <img src="icons/dial.svg" width="330" height="120" alt="">
+      <h1></h1>
+      <p></p>
+    </div>
+    <form autocomplete="off">
+      <label for="password">主密码</label>
+      <input id="password" type="password" placeholder="至少 10 个字符" maxlength="256" required autocomplete="new-password">
+      <div id="again">
+        <label for="confirm">确认主密码</label>
+        <input id="confirm" type="password" placeholder="再次输入主密码" maxlength="256" required autocomplete="new-password">
+      </div>
+      <button id="enter" class="primary"></button>
+    </form>
+    <button id="restore" class="link">从加密备份恢复</button>
+    <details id="help" hidden>
+      <summary>忘记主密码？</summary>
+      <p>秒钥无法找回主密码。若有备份和对应密码，可在另一浏览器配置中恢复。否则，请用各网站的恢复码重新绑定。卸载会清空本地数据。</p>
+    </details>
+  </template>
+
+  <template id="home">
+    <section id="empty" class="welcome">
+      <img src="icons/dial.svg" width="330" height="120" alt="">
+      <h1>添加第一个账户</h1>
+      <p>打开网站的两步验证设置，选择身份验证器，<br>然后在这里导入二维码或输入密钥。</p>
+      <button class="primary add"><svg><use href="#plus"/></svg>添加账户</button>
+      <button id="merge" class="link">导入加密备份</button>
+    </section>
+    <section id="filled">
+      <div class="toolbar">
+        <div class="search"><svg><use href="#search"/></svg><input id="query" type="search" autocomplete="off" spellcheck="false" placeholder="搜索服务或账号" aria-label="搜索服务或账号"></div>
+        <button class="primary add"><svg><use href="#plus"/></svg>添加</button>
+      </div>
+      <div class="caption"><h1>动态验证码 <span id="count"></span></h1><span class="online">本机生成</span></div>
+      <div id="cards"></div>
+      <p id="missing" hidden>没有匹配的账户</p>
+    </section>
+  </template>
+  <template id="card">
+    <article>
+      <div class="row">
+        <span class="avatar" aria-hidden="true"></span>
+        <div class="who"><h2 dir="auto"></h2><div dir="auto"></div></div>
+        <button class="icon edit" title="编辑账户"><svg><use href="#edit"/></svg></button>
+      </div>
+      <div class="row values">
+        <div class="time">
+          <svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15"/><circle class="arc" cx="18" cy="18" r="15" pathLength="100" stroke-dasharray="100"/></svg>
+          <span></span>
+        </div>
+        <button class="code" title="点击复制" disabled></button>
+        <button class="copy" disabled><svg><use href="#copy"/></svg><span>复制</span></button>
+      </div>
+    </article>
+  </template>
+
+  <template id="editForm">
+    <div id="addOptions">
+      <button class="scan" id="scan"><svg><use href="#qr"/></svg>选择二维码图片<span>或粘贴截图</span></button>
+      <input type="file" hidden id="image" accept="image/png,image/jpeg">
+      <div class="separator">或手动输入</div>
+    </div>
+    <form autocomplete="off">
+      <label for="secret" id="secretLabel">设置密钥或 otpauth 链接</label>
+      <input id="secret" type="password" placeholder="输入 Base32 密钥或粘贴链接" autocomplete="new-password" spellcheck="false">
+      <div class="fields">
+        <div><label for="issuer">服务名</label><input id="issuer" maxlength="256" spellcheck="false" placeholder="例如 GitHub"></div>
+        <div><label for="name">账号</label><input id="name" maxlength="256" spellcheck="false" placeholder="邮箱或用户名"></div>
+      </div>
+      <details id="advanced">
+        <summary>高级设置<span id="params"></span></summary>
+        <div class="fields">
+          <div><label for="algorithm">算法</label><select id="algorithm"><option value="SHA1">SHA-1</option><option value="SHA256">SHA-256</option><option value="SHA512">SHA-512</option></select></div>
+          <div><label for="digits">位数</label><select id="digits"><option>6</option><option>8</option></select></div>
+          <div><label for="period">周期（秒）</label><input type="number" id="period" min="5" max="300" required value="30"></div>
+        </div>
+      </details>
+      <button class="primary" id="save">保存账户</button>
+    </form>
+    <button class="link danger" id="remove" hidden>删除账户</button>
+  </template>
+
+  <template id="delete">
+    <h2 class="account"></h2>
+    <p>删除后将无法再为这个账户生成验证码。请先确认有其他登录方式或可用的备份。</p>
+    <button id="destroy" class="primary red">确认删除</button>
+    <button id="cancel" class="link">取消</button>
+  </template>
+
+  <template id="preferences">
+    <section class="note">
+      <h2><svg><use href="#shield"/></svg>仅保存在此浏览器</h2>
+      <p>关闭弹窗或闲置 2 分钟后自动锁定。卸载扩展会删除本地数据，请定期导出加密备份。</p>
+    </section>
+    <nav>
+      <button id="backup"><svg><use href="#export"/></svg>导出加密备份<svg><use href="#next"/></svg></button>
+      <button id="merge"><svg><use href="#import"/></svg>导入加密备份<svg><use href="#next"/></svg></button>
+      <button id="change"><svg><use href="#key"/></svg>修改主密码<svg><use href="#next"/></svg></button>
+    </nav>
+    <p class="footnote">秒钥 MiaoKey &nbsp;·&nbsp; <span id="version"></span></p>
+  </template>
+
+  <template id="importForm">
+    <p></p>
+    <form autocomplete="off">
+      <label for="file">秒钥备份文件（JSON）</label>
+      <input type="file" id="file" accept=".json,application/json" required>
+      <label for="password">备份时的主密码</label>
+      <input id="password" type="password" placeholder="输入此文件对应的密码" required maxlength="256" autocomplete="new-password">
+      <button id="read" class="primary">导入备份</button>
+    </form>
+  </template>
+  <template id="changeForm">
+    <p>更改后，请重新导出备份。已有的备份仍需使用原密码打开。</p>
+    <form autocomplete="off">
+      <label for="old">当前主密码</label>
+      <input id="old" type="password" required maxlength="256" autocomplete="new-password">
+      <label for="password">新主密码</label>
+      <input id="password" type="password" placeholder="至少 10 个字符" required maxlength="256" autocomplete="new-password">
+      <label for="confirm">确认新主密码</label>
+      <input id="confirm" type="password" required maxlength="256" autocomplete="new-password">
+      <button class="primary">更新主密码</button>
+    </form>
+  </template>
+</body>
+</html>
