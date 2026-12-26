@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "秒钥 MiaoKey · 2FA 身份验证器",
   "short_name": "秒钥",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "离线生成 TOTP 动态验证码。支持二维码图片、手动密钥、本机加密和加密备份。",
   "action": {
     "default_title": "打开秒钥",

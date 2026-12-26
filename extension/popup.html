@@ -80,7 +80,10 @@
         <div class="search"><svg><use href="#search"/></svg><input id="query" type="search" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="搜索服务或账号" aria-label="搜索服务或账号"></div>
         <button class="primary add"><svg><use href="#plus"/></svg>添加</button>
       </div>
-      <div class="caption"><h1>动态验证码 <span id="count"></span></h1><span class="online">本机生成</span></div>
+      <div class="caption">
+        <h1>动态验证码 <span id="count"></span></h1>
+        <span class="online" role="status" title="用公开样例检查算法，不验证账户密钥或电脑时间。">本机自检中</span>
+      </div>
       <div id="cards"></div>
       <p id="missing" hidden>没有匹配的账户</p>
     </section>
@@ -124,6 +127,10 @@
           <div><label for="period">周期（秒）</label><input type="number" id="period" min="5" max="300" required value="30"></div>
         </div>
       </details>
+      <div id="bindingCheck" hidden>
+        <p id="bindingHint" role="status"></p>
+        <button type="button" id="useDefaults" hidden>使用 GitHub 默认参数</button>
+      </div>
       <button class="primary" id="save">保存账户</button>
     </form>
     <button class="link danger" id="remove" hidden>删除账户</button>
@@ -148,6 +155,7 @@
       <button id="merge"><svg><use href="#import"/></svg>导入加密备份<svg><use href="#next"/></svg></button>
       <button id="change"><svg><use href="#key"/></svg>修改主密码<svg><use href="#next"/></svg></button>
     </nav>
+    <p class="clock">本机时间 <time id="deviceTime"></time><br>可与已自动对时的设备核对，秒钥不会联网校时。</p>
     <p class="footnote">秒钥 MiaoKey &nbsp;·&nbsp; <span id="version"></span></p>
   </template>
 

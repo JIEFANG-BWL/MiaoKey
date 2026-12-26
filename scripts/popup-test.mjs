@@ -99,7 +99,15 @@ const request = (name, fn) => {
   locks.set(name, next.catch(error => errors.push(error)));
   return next;
 };
-Object.defineProperty(globalThis, 'navigator', { value: { locks: { request } }, configurable: true });
+// Keep the real system clipboard out of the test.
+const clipboard = {
+  text: '',
+  async writeText(text) {
+    this.text = text;
+    await this.pending;
+  },
+};
+Object.defineProperty(globalThis, 'navigator', { value: { locks: { request }, clipboard }, configurable: true });
 await import('../extension/background.js');
 
 let dom;
@@ -130,6 +138,19 @@ function selectText(id, start, end) {
   input.setSelectionRange(start, end);
   input.dispatchEvent(new window.Event('select', { bubbles: true }));
 }
+function pasteSecret(text) {
+  const input = el('#secret');
+  input.focus();
+  const event = new window.Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'clipboardData', { value: {
+    files: [], getData: type => type === 'text/plain' ? text : '',
+  } });
+  if (!input.dispatchEvent(event)) return false;
+  // jsdom has no native paste implementation.
+  input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end');
+  input.dispatchEvent(new window.InputEvent('input', { inputType: 'insertFromPaste', bubbles: true }));
+  return true;
+}
 function expectSelection(id, start, end) {
   const input = document.activeElement;
   assert.equal(input.id, id);
@@ -156,7 +177,7 @@ async function close() {
   await Promise.all([...pending, ...locks.values()]);
   assert.ifError(errors[0]);
 }
-async function reopen() {
+async function reopen({ expectSelfTestFailure = false } = {}) {
   await close();
   const virtualConsole = new VirtualConsole();
   virtualConsole.on('jsdomError', error => errors.push(error));
@@ -173,7 +194,7 @@ async function reopen() {
   // The UI module is new each time. Its dependencies are the production modules.
   await import('../extension/popup.js?instance=' + ++generation);
   assert.ifError(errors[0]);
-  assert.equal(el('#alert').hidden, true, el('#alert').textContent);
+  if (!expectSelfTestFailure) assert.equal(el('#alert').hidden, true, el('#alert').textContent);
 }
 function expectDraft(values) {
   expectFields(values);
@@ -181,6 +202,138 @@ function expectDraft(values) {
   assert.equal(el('#secret').type, 'password');
   assert.ok(el('#params').textContent.includes(String(values.period)));
   assert.ok(data.session.unlock.draft);
+}
+
+async function testEnrollment() {
+  now = 1_700_000_000_000;
+  fill({ password: master });
+  click('#enter');
+  await waitFor('.edit');
+  click('#filled .add');
+  const manual = 'jbsw y3dp-ehpk 3pxp';
+  const github = { ...account, issuer: 'GitHub', name: 'demo', algorithm: 'SHA1', digits: 6, period: 30 };
+  fill({ issuer: github.issuer, name: github.name });
+  assert.ok(pasteSecret(manual));
+  // The first fixture has the same public key with nonstandard parameters.
+  assert.match(el('#bindingHint').textContent, /参数不同/);
+  await reopen();
+  expectFields({ secret: manual });
+  selectText('secret', manual.length, manual.length);
+  assert.equal(pasteSecret(account.secret), false);
+  expectFields({ secret: manual });
+  assert.equal(pasteSecret(changes.secret), false);
+  expectFields({ secret: manual });
+  expectSelection('secret', 0, manual.length);
+  assert.match(el('#alert').textContent, /再次粘贴/);
+  assert.ok(pasteSecret(changes.secret));
+  assert.equal(el('#alert').hidden, true);
+  expectFields({ secret: changes.secret });
+  selectText('secret', 0, changes.secret.length);
+  assert.ok(pasteSecret(manual));
+  fill({ algorithm: 'SHA256', digits: 8, period: 45 });
+  assert.equal(el('#useDefaults').hidden, false);
+  assert.match(el('#bindingHint').textContent, /GitHub.com 使用 SHA-1/);
+  click('#useDefaults');
+  await reopen();
+  expectFields({ ...github, secret: manual });
+  assert.equal(el('#useDefaults').hidden, true);
+  click('#save');
+  await waitFor('article.matched .code:enabled');
+  await waitFor('.online.passed');
+  assert.equal(el('.online').textContent, '算法自检通过');
+  assert.deepEqual((await unlockVault(master, data.local.vault)).accounts, [github, account]);
+  const saved = structuredClone(data.local.vault);
+  const code = el('article.matched .code');
+  window.getSelection().selectAllChildren(code);
+  assert.equal(String(window.getSelection()), '324550');
+  click('article.matched .copy');
+  await delay(5);
+  assert.equal(clipboard.text, '324550');
+  now = 1_700_000_008_000;
+  click('article.matched .code');
+  await delay(5);
+  assert.match(el('#toast').textContent, /即将过期/);
+  // Model a clipboard promise settling after the next period has started.
+  let finish;
+  clipboard.pending = new Promise(resolve => { finish = resolve; });
+  click('article.matched .copy');
+  now = 1_700_000_010_000;
+  finish();
+  clipboard.pending = undefined;
+  await delay(5);
+  await waitFor('article.matched .code:enabled');
+  assert.match(el('#toast').textContent, /已过期/);
+  assert.equal(el('article.matched .copy span').textContent, '复制');
+  assert.equal(code.textContent, '367665');
+  click('article.matched .copy');
+  assert.equal(clipboard.text, '367665');
+  await delay(5);
+  assert.equal(el('#toast').hidden, true);
+  now = 1_700_000_250_000;
+  await reopen();
+  await waitFor('article.matched .code:enabled');
+  assert.match(el('.instruction').textContent, /6 位验证码/);
+  assert.equal(el('.code').textContent, '070624');
+  click('.code');
+  assert.equal(clipboard.text, '070624');
+
+  click('.edit');
+  assert.ok(pasteSecret(manual));
+  assert.match(el('#bindingHint').textContent, /均与此账户一致/);
+  fill({ period: 60 });
+  assert.match(el('#bindingHint').textContent, /参数与已保存的不同/);
+  fill({ secret: changes.secret });
+  assert.match(el('#bindingHint').textContent, /替换原密钥/);
+  click('#back');
+  click('#filled .add');
+  fill({ issuer: github.issuer, name: github.name, secret: changes.secret });
+  assert.match(el('#bindingHint').textContent, /原账户保留/);
+  fill({ issuer: '', name: '', secret: '' });
+  assert.ok(pasteSecret('otpauth://totp/GitHub%3Ademo?secret=' + github.secret + '&issuer=GitHub'));
+  expectFields(github);
+  assert.equal(el('#save').textContent, '查看已有验证码');
+  assert.ok(!el('#bindingHint').textContent.includes(github.secret));
+  fill({ issuer: '', name: '' });
+  await reopen();
+  assert.match(el('#bindingHint').textContent, /已匹配/);
+  click('#save');
+  await waitFor('article.matched .code:enabled');
+  assert.equal(el('article.matched h2').textContent, 'GitHub');
+  assert.equal(el('article.matched .code').textContent, '070624');
+  await reopen();
+  await waitFor('article.matched .code:enabled');
+  assert.equal(el('article.matched h2').textContent, 'GitHub');
+  fill({ query: 'First Test' });
+  assert.equal(find('.matched'), null);
+  await reopen();
+  assert.equal(find('.matched'), null);
+  expectFields({ query: 'First Test' });
+  assert.deepEqual(data.local.vault, saved);
+
+  // Only the synthetic test process is affected. A failed generator test
+  // must leave editing and backup accessible without issuing codes.
+  const subtle = crypto.subtle;
+  const original = Object.getOwnPropertyDescriptor(subtle, 'sign');
+  try {
+    Object.defineProperty(subtle, 'sign', { configurable: true, value: async () => new ArrayBuffer(20) });
+    await reopen({ expectSelfTestFailure: true });
+    for (let i = 0; i < 100 && !find('.online.failed'); ++i) await delay(5);
+    assert.ok(find('.online.failed'));
+    assert.match(el('#alert').textContent, /未通过公开样例/);
+    assert.equal(find('.code:enabled, .copy:enabled'), null);
+    el('.edit:enabled');
+    click('#settings');
+    el('#backup:enabled');
+  } finally {
+    if (original) Object.defineProperty(subtle, 'sign', original);
+    else delete subtle.sign;
+  }
+  await reopen();
+  el('#backup');
+  click('#back');
+  await waitFor('.online.passed');
+  await waitFor('.code:enabled');
+  assert.deepEqual(data.local.vault, saved);
 }
 
 try {
@@ -273,6 +426,7 @@ try {
 
   click('#settings');
   await reopen();
+  assert.match(el('#deviceTime').textContent, /\d{2}:\d{2}:\d{2}/);
   el('#backup');
   click('#merge');
   fill({ password: backup });
@@ -314,6 +468,7 @@ try {
   assert.deepEqual(data.session, {});
   assert.equal(alarms.size, 0);
   assert.deepEqual((await unlockVault(master, data.local.vault)).accounts, [account]);
+  await testEnrollment();
 } finally {
   await close();
 }

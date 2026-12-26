@@ -41,7 +41,16 @@
 
 秒钥支持 [RFC 6238 TOTP](https://www.rfc-editor.org/rfc/rfc6238) 和常见的 [otpauth 配置格式](https://github.com/google/google-authenticator/wiki/Key-Uri-Format)。默认使用 SHA-1、6 位、30 秒，可选 SHA-256 或 SHA-512、8 位和 5 至 300 秒的整数周期。密钥至少需要 16 个 Base32 字符。暂不支持 HOTP、短信、推送确认或批量迁移二维码。
 
-如果网站拒绝验证码，先检查电脑的自动对时设置，再核对账户、密钥、算法、位数和刷新周期。临近倒计时结束时，等新一轮验证码出现再试。
+### 网站提示验证码不正确
+
+以 [GitHub.com 首次绑定](https://docs.github.com/zh/authentication/securing-your-account-with-two-factor-authentication-2fa/configuring-two-factor-authentication) 为例，使用当前绑定页面的二维码或设置密钥（Setup key）。标准参数为 **SHA-1、6 位、30 秒**。
+
+验证码列表右侧的「算法自检通过」表示当前浏览器已通过公开样例测试，不代表密钥、设备时间或网站绑定已通过验证。若自检失败，秒钥会暂停显示和复制验证码，仍可编辑和导出备份。设置与备份页会显示此浏览器使用的本机时间。
+
+1. 在秒钥打开「添加」，粘贴这次绑定的二维码截图或设置密钥。若密钥框里已有草稿，需要替换时先全选。服务名填 GitHub 后，如果参数不符，可点击「使用 GitHub 默认参数」。
+2. 如果密钥和参数匹配本地账户，点「查看已有验证码」定位到有绿色边框的卡片。也可以在原账户的「编辑」中粘贴设置密钥核对，仅核对时直接返回。所有比较都在本机完成，无法确认网站是否已经接受绑定。
+3. 如果提示同名账户的密钥不同，先核对 GitHub 用户名与当前绑定页。需要保留原条目时通过「添加」另存，给新条目起容易区分的名字。核对成功前请勿删除原账户。
+4. 等新一轮验证码出现，点击「复制」，及时粘贴到清空的验证框，保留开头的零。仍被拒绝时，请核对设备时间，参阅 [GitHub 故障排除指南](https://docs.github.com/zh/authentication/securing-your-account-with-two-factor-authentication-2fa/troubleshooting-two-factor-authentication)。如遇尝试限制，请暂停重试。
 
 ## 解锁与锁定
 
@@ -86,7 +95,7 @@ python scripts/package.py
 
 单元测试覆盖 RFC 6238 附录 B 的 18 个标准样例、配置解析、时间边界、二维码解码、备份格式、密码错误、篡改检测、会话续期与过期处理。
 
-要验证输入、关闭、重开和锁定流程，可以用 jsdom 模拟弹窗。这个测试直接使用扩展的页面和脚本，无需启动浏览器。
+可以用 jsdom 验证输入、关闭、重开和锁定流程，以及手动绑定、恢复草稿后重复粘贴、核对本地账户和复制时恰好过期等情形。测试直接使用扩展的页面和脚本，采用模拟剪贴板，无需启动浏览器。
 
 ```sh
 npm install --no-save --ignore-scripts --no-package-lock jsdom@26.1.0
@@ -103,5 +112,5 @@ node scripts/browser-test.mjs
 在 Windows 上可用下列命令计算发布包的 SHA-256，与同一版本的 `.sha256` 文件比对。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\MiaoKey-1.2.0.zip
+Get-FileHash -Algorithm SHA256 -LiteralPath .\MiaoKey-1.2.1.zip
 ```

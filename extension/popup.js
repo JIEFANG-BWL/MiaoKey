@@ -1,4 +1,4 @@
-import { generateCode, normalizeAccount, parseOtpAuth } from './lib/totp.js';
+import { checkGenerator, generateCode, normalizeAccount, normalizeToken, parseOtpAuth } from './lib/totp.js';
 import { createVault, unlockVault, resumeVault, sealVault } from './lib/vault.js';
 import { isActive, readLogin, startLogin, endLogin, checkAlarm } from './lib/session.js';
 import { openDraft } from './lib/draft.js';
@@ -19,6 +19,7 @@ let writing;
 let view = 0;
 let timer;
 let notice;
+let generatorTest;
 let lastActivity = Date.now();
 const accountFields = ['issuer', 'name', 'secret', 'algorithm', 'digits', 'period'];
 let route;
@@ -190,11 +191,11 @@ async function persist(next, current) {
   });
 }
 
-async function save(items, current, message) {
+async function save(items, current, message, highlight) {
   const next = await sealVault(session, items);
   if (await persist(next, current) && current()) {
     accounts = items;
-    home();
+    home('', highlight);
     notify(message);
   }
 }
@@ -253,13 +254,23 @@ function auth() {
   });
 }
 
-function home(query = '') {
+async function showGeneratorCheck(status) {
+  generatorTest ??= checkGenerator().catch(() => false);
+  const ok = await generatorTest;
+  if (!status.isConnected) return;
+  status.textContent = ok ? '算法自检通过' : '算法自检失败';
+  status.classList.add(ok ? 'passed' : 'failed');
+  if (!ok) alertUser('本机未通过公开样例测试。请暂停使用验证码，检查扩展版本并重新打开。');
+}
+
+function home(query = '', highlight) {
   screen('home');
   $('#empty').hidden = accounts.length !== 0;
   $('#filled').hidden = !accounts.length;
   main.querySelectorAll('.add').forEach(button => { button.onclick = () => editAccount(); });
   $('#merge').onclick = () => importBackup(home);
   if (!accounts.length) return;
+  void showGeneratorCheck($('.online'));
 
   let clocks = [];
   const update = () => {
@@ -283,8 +294,24 @@ function home(query = '') {
   };
   // This function is also a Back-button handler, which receives a click event.
   if (typeof query === 'string') $('#query').value = query;
-  $('#query').oninput = filter;
+  $('#query').oninput = () => {
+    delete route.highlight;
+    filter();
+  };
   filter();
+  if (Number.isInteger(highlight) && !$('#query').value && accounts[highlight]) {
+    // The encrypted draft is tied to this vault revision. Store only the
+    // account index so a reopened popup can show a freshly calculated code.
+    route.highlight = highlight;
+    const card = $('#cards').children[highlight];
+    card.classList.add('matched');
+    const hint = document.createElement('p');
+    hint.className = 'instruction';
+    hint.setAttribute('role', 'status');
+    hint.textContent = '将下方 ' + accounts[highlight].digits + ' 位验证码填回网站的验证框';
+    $('.values', card).before(hint);
+    card.scrollIntoView({ block: 'nearest' });
+  }
   timer = setInterval(update, 250);
 }
 
@@ -316,6 +343,11 @@ function wireCard(card, item, index) {
   let step;
   let value;
   let feedback;
+  function resetCopy() {
+    clearTimeout(feedback);
+    copyText.textContent = '复制';
+    copyIcon.setAttribute('href', '#copy');
+  }
   code.onclick = copy.onclick = async () => {
     // Do not copy a stale code if the interval changed while the UI was idle.
     const before = Date.now();
@@ -324,16 +356,21 @@ function wireCard(card, item, index) {
       notify('验证码刚刚更新，请再点一次。');
       return;
     }
+    const copiedStep = step;
     try {
       await navigator.clipboard.writeText(value);
       if (!copy.isConnected) return;
-      clearTimeout(feedback);
+      const after = Date.now();
+      if (copiedStep !== Math.floor(after / duration) || copiedStep !== step) {
+        tick(after);
+        notify('刚复制的验证码已过期，请重新复制。');
+        return;
+      }
+      notify(duration - after % duration <= 5000 ? '验证码即将过期，建议更新后重新复制。' : '');
+      resetCopy();
       copyText.textContent = '已复制';
       copyIcon.setAttribute('href', '#tick');
-      feedback = setTimeout(() => {
-        copyText.textContent = '复制';
-        copyIcon.setAttribute('href', '#copy');
-      }, 1400);
+      feedback = setTimeout(resetCopy, 1400);
     } catch {
       if (copy.isConnected) notify('复制失败，请手动输入验证码。');
     }
@@ -351,15 +388,24 @@ function wireCard(card, item, index) {
     const next = Math.floor(now / duration);
     if (step === next) return;
     step = next;
+    resetCopy();
     value = '';
     copy.disabled = code.disabled = true;
     code.textContent = '··· ···';
     try {
+      if (!await generatorTest) {
+        if (code.isConnected) code.textContent = '自检失败';
+        return;
+      }
+      if (!code.isConnected || step !== next) return;
       const digits = await generateCode(item, now);
       if (!code.isConnected || step !== next || Math.floor(Date.now() / duration) !== next) return;
       value = digits;
       const half = digits.length / 2;
-      code.textContent = value.slice(0, half) + ' ' + value.slice(half);
+      // A visual gap only. Native text selection must copy just the digits.
+      const tail = document.createElement('span');
+      tail.textContent = value.slice(half);
+      code.replaceChildren(value.slice(0, half), tail);
       copy.disabled = code.disabled = false;
     } catch {
       if (code.isConnected) code.textContent = '生成失败';
@@ -372,36 +418,117 @@ function fingerprint(item) {
   return [item.secret, item.algorithm, item.digits, item.period].join('/');
 }
 
+function matchToken(token) {
+  return accounts.findIndex(saved => saved.secret === token.secret &&
+    saved.algorithm === token.algorithm && saved.digits === token.digits && saved.period === token.period);
+}
+
+// A restored draft can already contain a complete key. Appending a second
+// complete key would often produce valid Base32 for a different account.
+function guardPaste(event, field) {
+  if (!field.value || field.selectionEnd - field.selectionStart === field.value.length) return;
+  const pasted = event.clipboardData?.getData('text/plain');
+  if (!pasted) return;
+  try {
+    const previous = normalizeToken({ secret: field.value });
+    const next = /^otpauth:/i.test(pasted.trim()) ? parseOtpAuth(pasted) : normalizeToken({ secret: pasted });
+    event.preventDefault();
+    if (previous.secret === next.secret && !/^otpauth:/i.test(pasted.trim())) {
+      notify('已填入相同的密钥，未重复粘贴。');
+      return;
+    }
+    field.select();
+    alertUser('密钥框已有完整内容，已为你选中。再次粘贴可替换。');
+  } catch {
+    // Incomplete keys can still be entered in parts. Validate before saving.
+  }
+}
+
 function editAccount(index = null, draft) {
   const existing = accounts[index];
   screen('editForm', existing ? '编辑账户' : '添加账户', home, { index });
   const secret = $('#secret');
   const fields = ['issuer', 'name', 'algorithm', 'digits', 'period'];
+  const readFields = () => Object.fromEntries(fields.map(key => [key, $('#' + key).value]));
+  const check = $('#bindingCheck');
+  const reset = $('#useDefaults');
   const summary = () => {
-    $('#params').textContent = $('#algorithm').value.replace('SHA', 'SHA-') +
-      ' · ' + $('#digits').value + ' 位 · ' + $('#period').value + ' 秒';
+    const data = readFields();
+    $('#params').textContent = data.algorithm.replace('SHA', 'SHA-') +
+      ' · ' + data.digits + ' 位 · ' + data.period + ' 秒';
+    const github = /^(?:www\.)?github(?:\.com)?$/i.test(data.issuer.trim() || data.name.trim());
+    const wrongParams = github && (data.algorithm !== 'SHA1' || data.digits !== '6' || data.period !== '30');
+    reset.hidden = !wrongParams;
+    let message = '';
+    let warn = false;
+    let token;
+    if (secret.value) {
+      try {
+        token = normalizeToken({ ...data, secret: secret.value });
+      } catch {
+        // Do not report partial input as a match. Submission shows validation errors.
+      }
+    }
+    const match = token ? matchToken(token) : -1;
+    $('#save').textContent = !existing && match >= 0 ? '查看已有验证码' : '保存账户';
+    if (existing && token) {
+      if (token.secret !== existing.secret) {
+        message = '与此账户保存的密钥不同。保存会替换原密钥。';
+        warn = true;
+      } else if (match !== index) {
+        message = '密钥一致，验证码参数与已保存的不同。';
+        warn = true;
+      } else {
+        message = '密钥和验证码参数均与此账户一致。';
+      }
+    } else if (match >= 0) {
+      const saved = accounts[match];
+      message = '密钥和参数已匹配「' + [saved.issuer, saved.name].filter(Boolean).join(' · ') + '」。';
+      if (!wrongParams) message += '无需重复添加。';
+    } else if (token && accounts.some(item => item.secret === token.secret)) {
+      message = '已有相同密钥，但验证码参数不同。请核对绑定页。';
+      warn = true;
+    } else if (token && accounts.some(item => item.issuer === data.issuer.trim() && item.name === data.name.trim())) {
+      message = '同名账户的密钥不同。保存会新增一条，原账户保留。';
+      warn = true;
+    }
+    if (wrongParams) message += '请调整参数，GitHub.com 使用 SHA-1、6 位、30 秒。';
+    check.hidden = !message;
+    check.classList.toggle('warning', warn || wrongParams);
+    $('#bindingHint').textContent = message;
   };
   const fill = item => {
     for (const key of fields) $('#' + key).value = item[key];
-    summary();
   };
   const preview = uri => {
     const account = parseOtpAuth(uri);
     fill(account);
     secret.value = account.secret;
+    summary();
     if (secret.type === 'text') $('.toggle', secret.parentElement).click();
     alertUser('');
     remember();
     notify('已读取配置，请核对后保存。');
   };
-  $('#advanced').oninput = summary;
-  summary();
+  $('form').oninput = () => {
+    alertUser('');
+    summary();
+  };
+  reset.onclick = () => {
+    $('#algorithm').value = 'SHA1';
+    $('#digits').value = '6';
+    $('#period').value = '30';
+    alertUser('');
+    summary();
+    remember();
+  };
+  secret.onpaste = event => guardPaste(event, secret);
   $('#addOptions').hidden = !!existing;
   $('#remove').hidden = !existing;
   if (existing) {
     fill(existing);
-    $('#secretLabel').textContent = '更换密钥（可选）';
-    secret.placeholder = '留空保留原密钥';
+    $('#secretLabel').textContent = '核对或更换密钥（可选）';
+    secret.placeholder = '粘贴当前设置密钥核对，留空不变';
     $('#remove').onclick = () => confirmRemoval(index, snapshot());
   } else {
     secret.required = true;
@@ -416,7 +543,7 @@ function editAccount(index = null, draft) {
       if (file) scan(file);
     };
     document.onpaste = event => {
-      const file = event.clipboardData?.files[0];
+      const file = event.clipboardData?.files?.[0];
       if (file) {
         event.preventDefault();
         scan(file);
@@ -437,20 +564,26 @@ function editAccount(index = null, draft) {
     secret.value = draft.fields.secret;
     $('#advanced').open = draft.advanced;
   }
+  summary();
   submit(async current => {
     if (!existing && /^otpauth:/i.test(secret.value.trim())) {
       preview(secret.value);
       return;
     }
-    const data = Object.fromEntries(fields.map(key => [key, $('#' + key).value]));
-    const item = normalizeAccount({ ...data, secret: secret.value || existing?.secret });
-    if (accounts.some((entry, i) => i !== index && fingerprint(item) === fingerprint(entry))) {
+    const data = { ...readFields(), secret: secret.value || existing?.secret };
+    const match = matchToken(normalizeToken(data));
+    if (!existing && match >= 0) {
+      home('', match);
+      return;
+    }
+    const item = normalizeAccount(data);
+    if (match >= 0 && match !== index) {
       throw new Error('这个密钥和验证码配置已存在。');
     }
     const items = [...accounts];
     if (existing) items[index] = item;
     else items.unshift(item);
-    await save(items, current, existing ? '账户已更新' : '账户已添加');
+    await save(items, current, existing ? '账户已更新' : '账户已添加', index ?? 0);
   });
 }
 
@@ -468,6 +601,13 @@ function confirmRemoval(index, draft) {
 
 function settings() {
   screen('preferences', '设置与备份', home);
+  const time = $('#deviceTime');
+  const format = new Intl.DateTimeFormat('zh-CN', {
+    dateStyle: 'short', timeStyle: 'medium', hourCycle: 'h23',
+  });
+  const refresh = () => { time.textContent = format.format(Date.now()); };
+  refresh();
+  timer = setInterval(refresh, 1000);
   $('#version').textContent = 'v' + chrome.runtime.getManifest().version;
   $('#merge').onclick = () => importBackup(settings);
   $('#change').onclick = changePassword;
@@ -646,7 +786,7 @@ window.addEventListener('pageshow', event => {
 function resumePage(draft) {
   if (!draft || (draft.index != null && !accounts[draft.index])) return home();
   switch (draft.page) {
-    case 'home': home(draft.query); break;
+    case 'home': home(draft.query, draft.highlight); break;
     case 'editForm': editAccount(draft.index, draft); break;
     case 'delete': confirmRemoval(draft.index, draft); break;
     case 'preferences': settings(); break;

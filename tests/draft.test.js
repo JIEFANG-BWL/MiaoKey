@@ -18,7 +18,8 @@ const edit = {
 
 test('every unlocked page round-trips with only its own state, including incomplete edits', async () => {
   for (const state of [
-    home, edit, { ...edit, index: 999, focus: { id: 'algorithm', start: null, end: null } },
+    home, { page: 'home', scrollTop: 0, query: '', highlight: 999 },
+    edit, { ...edit, index: 999, focus: { id: 'algorithm', start: null, end: null } },
     { ...edit, page: 'delete', index: 0 }, { page: 'preferences', scrollTop: 0 },
     { page: 'importForm', scrollTop: 1, back: 'home' },
     { page: 'importForm', scrollTop: 2, back: 'preferences' },
@@ -102,6 +103,7 @@ test('state limits reject invalid pages, positions, indexes and field values', a
   for (const invalid of [
     null, [], { ...home, page: 'auth' }, { ...home, scrollTop: -1 },
     { ...home, scrollTop: Infinity }, { ...home, query: 'x'.repeat(4097) },
+    { ...home, highlight: -1 }, { ...home, highlight: 1000 }, { ...home, highlight: '0' },
     { ...edit, page: 'delete' }, { ...edit, index: -1 }, { ...edit, index: 1000 },
     { ...edit, index: 0.5 }, { ...edit, advanced: 'yes' }, { ...edit, fields: [] },
     { page: 'importForm', scrollTop: 0, back: 'auth' },

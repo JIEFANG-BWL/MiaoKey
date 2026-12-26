@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { generateCode, normalizeAccount, parseOtpAuth } from '../extension/lib/totp.js';
+import { checkGenerator, generateCode, normalizeAccount, normalizeToken, parseOtpAuth } from '../extension/lib/totp.js';
+
+test('offline generator self-check uses fixed public vectors', async () => {
+  assert.equal(await checkGenerator(), true);
+});
+
+test('offline self-check reports failure if its public fixtures do not match', async t => {
+  t.mock.method(crypto.subtle, 'sign', async () => new ArrayBuffer(20));
+  assert.equal(await checkGenerator(), false);
+});
 
 // Public fixtures from https://www.rfc-editor.org/rfc/rfc6238#appendix-B
 // Base32 encodings of the 20, 32 and 64 byte seeds from Appendix A, respectively.
@@ -39,6 +48,18 @@ test('six-digit codes change at the configured period and handle 64-bit counters
 const secret = 'JBSWY3DPEHPK3PXP'; // Google Authenticator's example key
 const account = { issuer: 'Example', name: 'alice', secret, digits: 6, period: 30, algorithm: 'SHA1' };
 const uri = 'otpauth://totp/Example:alice?secret=' + secret;
+
+test('manual setup and a GitHub-style QR payload use the same 6-digit TOTP including a leading zero', async () => {
+  const manual = { issuer: 'GitHub', name: 'demo', secret: 'jbsw y3dp-ehpk 3pxp' };
+  const qr = parseOtpAuth('otpauth://totp/GitHub%3Ademo?secret=' + secret + '&issuer=GitHub');
+  assert.deepEqual(normalizeAccount(manual), qr);
+  assert.deepEqual(normalizeToken({ secret: manual.secret }), { secret, algorithm: 'SHA1', digits: 6, period: 30 });
+  // Independently computed with Python base64.b32decode, hmac and hashlib.sha1.
+  for (const item of [manual, qr]) {
+    assert.equal(await generateCode(item, 1_111_111_109_999), '071271');
+    assert.equal(await generateCode(item, 1_111_111_110_000), '358462');
+  }
+});
 
 test('manual entry trims labels, normalizes the secret and returns just the account fields', () => {
   assert.deepEqual(normalizeAccount({

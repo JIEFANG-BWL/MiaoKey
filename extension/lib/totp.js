@@ -57,7 +57,12 @@ export function normalizeAccount(input) {
   const name = label(input.name);
   if (!issuer && !name) throw new Error('请输入服务名或账号。');
 
-  const secret = normalizeSecret(input.secret);
+  return { issuer, name, ...normalizeToken(input) };
+}
+
+// A setup key can be compared locally before the user has filled in labels.
+export function normalizeToken(input) {
+  const secret = normalizeSecret(input?.secret);
   const { algorithm = 'SHA1', digits = 6, period = 30 } = input;
   if (typeof algorithm !== 'string' || !/^sha-?(1|256|512)$/i.test(algorithm)) {
     throw new Error('仅支持 SHA-1、SHA-256 和 SHA-512。');
@@ -69,7 +74,7 @@ export function normalizeAccount(input) {
     throw new Error('刷新周期需为 5 至 300 之间的整数秒。');
   }
   return {
-    issuer, name, secret, algorithm: algorithm.toUpperCase().replace('-', ''),
+    secret, algorithm: algorithm.toUpperCase().replace('-', ''),
     digits: size, period: seconds,
   };
 }
@@ -135,4 +140,21 @@ export async function generateCode(account, timeMs = Date.now()) {
   } finally {
     bytes.fill(0);
   }
+}
+
+// Known answers only. Do not read the vault, clipboard, current clock or a
+// remote reference service. The three eight-digit cases are RFC 6238 App. B.
+export async function checkGenerator() {
+  const seed = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+  const examples = [
+    [{ secret: seed, digits: 8 }, 59000, '94287082'],
+    [{ secret: seed + 'GEZDGNBVGY3TQOJQGEZA', digits: 8, algorithm: 'SHA256' }, 59000, '46119246'],
+    [{ secret: seed.repeat(3) + 'GEZDGNA', digits: 8, algorithm: 'SHA512' }, 59000, '90693936'],
+    // Independent SHA-1 fixtures for the default six-digit profile, either
+    // side of a refresh. Include a leading zero and grouped manual input.
+    [{ secret: 'jbsw y3dp-ehpk 3pxp' }, 1_111_111_109_999, '071271'],
+    [{ secret: 'JBSWY3DPEHPK3PXP' }, 1_111_111_110_000, '358462'],
+  ];
+  return (await Promise.all(examples.map(async ([options, time, expected]) =>
+    await generateCode({ name: 'Test', ...options }, time) === expected))).every(Boolean);
 }

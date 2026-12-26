@@ -26,6 +26,10 @@ function selectState(input) {
   const state = { page: input.page, scrollTop: input.scrollTop };
   if (state.page === 'home') {
     state.query = text(input.query, 4096);
+    if (input.highlight !== undefined) {
+      check(Number.isInteger(input.highlight) && input.highlight >= 0 && input.highlight < 1000);
+      state.highlight = input.highlight;
+    }
   } else if (state.page === 'importForm') {
     check(['home', 'preferences'].includes(input.back));
     state.back = input.back;
